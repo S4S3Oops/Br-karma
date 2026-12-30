@@ -1,7 +1,13 @@
 package com.prsocial.webview
 
 import android.annotation.SuppressLint
+import android.content.Intent
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.view.Gravity
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -9,8 +15,11 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 
 class MainActivity : AppCompatActivity() {
 
@@ -158,6 +167,22 @@ class MainActivity : AppCompatActivity() {
         CookieManager.getInstance().flush()
     }
 
+    private fun minimizeToBubble() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "Display over other apps permission din", Toast.LENGTH_LONG).show()
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            startActivity(intent)
+            return
+        }
+
+        val serviceIntent = Intent(this, FloatingBubbleService::class.java)
+        ContextCompat.startForegroundService(this, serviceIntent)
+        moveTaskToBack(true)
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -174,6 +199,34 @@ class MainActivity : AppCompatActivity() {
         configureWebView(prWebView, isIg = false)
         container.addView(prWebView)
         prWebView.loadUrl(prStartUrl)
+
+        val bubbleBtn = Button(this).apply {
+            text = "Bubble"
+            textSize = 11f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#1E293B"))
+            alpha = 0.92f
+            val padH = (12 * resources.displayMetrics.density).toInt()
+            val padV = (6 * resources.displayMetrics.density).toInt()
+            setPadding(padH, padV, padH, padV)
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.BOTTOM or Gravity.END
+                val m = (16 * resources.displayMetrics.density).toInt()
+                setMargins(m, m, m, m)
+            }
+            setOnClickListener { minimizeToBubble() }
+        }
+        container.addView(bubbleBtn)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        stopService(Intent(this, FloatingBubbleService::class.java).apply {
+            action = FloatingBubbleService.ACTION_STOP
+        })
     }
 
     override fun onPause() {

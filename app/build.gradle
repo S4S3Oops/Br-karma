@@ -11,8 +11,8 @@ android {
         applicationId "com.prsocial.webview"
         minSdk 24
         targetSdk 34
-        versionCode 1
-        versionName "1.0.7"
+        versionCode 1.0.9
+        versionName "1.0.9"
     }
 
     buildTypes {

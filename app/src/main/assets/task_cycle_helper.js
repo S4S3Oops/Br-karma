@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Task Cycle Helper (PR.Social + IG v1.9.4)
+// @name         Task Cycle Helper (PR.Social + IG v1.9.5)
 // @namespace    local.task.cycle.helper
-// @version      1.9.4
-// @description  Draggable IG worker HUD + PiP layout + external link fallback + hidden guard
+// @version      1.9.5
+// @description  Like + Follow support, Check my like, Cancel task on error page, Draggable IG worker HUD + PiP layout
 // @match        *://*.pr.social/*
 // @match        *://*.instagram.com/*
 // @grant        GM_setClipboard
@@ -24,6 +24,7 @@
 
     const CFG = {
         rowText: "follow on instagram",
+        likeRowText: "like on instagram",
         startText: "start",
         tryAgainText: "try again",
         takenText: "all places are taken",
@@ -35,7 +36,9 @@
         inProgressText: "task in progress",
         inProgressModalText: "you have another task in progress",
         continueLabels: ["open that task", "continue"],
-        checkLabels: ["check my follow", "check follow", "verify"],
+        checkLabels: ["check my like", "check like", "check my follow", "check follow", "verify"],
+        cancelTaskText: "cancel task",
+        confirmCancelText: "yes, cancel it",
         nextText: "next task",
         linkHost: "instagram.com",
 
@@ -51,6 +54,7 @@
         takenNextDelayMs: 2600,
         handoffMaxAgeMs: 180000,
         igFollowWaitMs: 24000,
+        igLikeWaitMs: 24000,
         igConfirmWaitMs: 10000,
         igCloseDelayMs: 1800,
         igAutoClose: true,
@@ -246,6 +250,18 @@
         return false;
     }
 
+    function hasIgUnavailableError() {
+        const txt = ((document.body && (document.body.innerText || document.body.textContent)) || "").toLowerCase();
+        return (
+            txt.includes("sorry, this page isn't available") ||
+            txt.includes("page may have been removed") ||
+            txt.includes("link you followed may be broken") ||
+            txt.includes("esta página no está disponible") ||
+            txt.includes("cette page n'est pas disponible") ||
+            txt.includes("هذه الصفحة غير متوفرة")
+        );
+    }
+
     function getRateLimitWaitMs(panelEl = null) {
         const q = CFG.rateLimitText.toLowerCase();
         const els = Array.from(document.querySelectorAll("p,b,h1,h2,h3,div,span"));
@@ -287,7 +303,7 @@
             .filter((el) => isVisible(el, panelEl));
         return btns.some((el) => {
             const t = (el.innerText || el.textContent || "").trim().toLowerCase();
-            return t.startsWith("start") || t.includes("check my follow") || t.includes("next task");
+            return t.startsWith("start") || t.includes("check my follow") || t.includes("check my like") || t.includes("next task");
         });
     }
 
@@ -297,8 +313,21 @@
         return btns.find((el) => {
             const t = (el.innerText || el.textContent || "").trim().toLowerCase();
             const r = el.getBoundingClientRect();
-            return t.includes(CFG.rowText) && t.includes("left") && r.height >= 48;
+            return (t.includes(CFG.rowText) || t.includes(CFG.likeRowText)) && t.includes("left") && r.height >= 48;
         }) || null;
+    }
+
+    function findLikeBtn() {
+        const svgs = Array.from(document.querySelectorAll("svg[aria-label]"));
+        for (const svg of svgs) {
+            const label = (svg.getAttribute("aria-label") || "").trim().toLowerCase();
+            if (label === "unlike") return { alreadyLiked: true, el: null };
+            if (label === "like") {
+                const btn = svg.closest("button,[role='button']") || svg;
+                if (isVisible(btn)) return { alreadyLiked: false, el: btn };
+            }
+        }
+        return { alreadyLiked: false, el: null };
     }
 
     function getIgFollowButton() {
@@ -356,7 +385,7 @@
         ].join(";");
         box.innerHTML = `
             <div id="tch-ig-hdr" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;cursor:grab;touch-action:none;">
-                <strong style="color:#38bdf8;">IG Worker v1.9.4</strong>
+                <strong style="color:#38bdf8;">IG Worker v1.9.5</strong>
                 <span style="display:flex;gap:4px;">
                     <button id="tch-ig-back" style="background:#1e293b;color:#fff;border:1px solid #475569;border-radius:5px;padding:2px 6px;font-size:10px;">Back</button>
                     <button id="tch-ig-close" style="background:#7f1d1d;color:#fff;border:1px solid #ef4444;border-radius:5px;padding:2px 6px;font-size:10px;">Close</button>
@@ -414,11 +443,77 @@
         }
 
         const setHud = initIgHud();
+        await sleep(900);
+
+        if (hasIgUnavailableError()) {
+            if (setHud) setHud("Page unavailable -> returning to cancel...");
+            saveHandoff({ nonce, status: "page_unavailable", reason: "page_unavailable", consumed: false, at: Date.now(), url: location.href });
+            pushSharedLog("IG error: page_unavailable -> returning to cancel");
+            await sleep(CFG.igCloseDelayMs);
+            if (!CFG.igAutoClose) return;
+            try { window.close(); } catch (_) {}
+            await sleep(600);
+            try { if (history.length > 1) history.back(); } catch (_) {}
+            return;
+        }
+
         const isPostUrl = /instagram\.com\/(p|reel|reels|tv)\//i.test(location.href);
         if (isPostUrl) {
-            if (setHud) setHud("Post URL (/p/) — no Follow button. Back manually.");
-            saveHandoff({ nonce, status: "no_button", reason: "post_url", consumed: false, at: Date.now(), url: location.href });
-            pushSharedLog("IG skip: post_url (no profile Follow)");
+            const t0 = Date.now();
+            let clickedLike = false;
+            let liked = false;
+            let reason = "no_like_btn";
+
+            while (Date.now() - t0 < CFG.igLikeWaitMs) {
+                if (hasIgUnavailableError()) {
+                    saveHandoff({ nonce, status: "page_unavailable", reason: "page_unavailable", consumed: false, at: Date.now(), url: location.href });
+                    pushSharedLog("IG like error: page_unavailable -> returning to cancel");
+                    if (setHud) setHud("Page unavailable -> returning to cancel...");
+                    await sleep(CFG.igCloseDelayMs);
+                    try { window.close(); } catch (_) {}
+                    await sleep(600);
+                    try { if (history.length > 1) history.back(); } catch (_) {}
+                    return;
+                }
+
+                const found = findLikeBtn();
+                if (found.alreadyLiked) {
+                    liked = true;
+                    reason = clickedLike ? "like_confirmed" : "already_liked";
+                    break;
+                }
+                if (found.el) {
+                    realClick(found.el);
+                    clickedLike = true;
+                    reason = "clicked_like";
+                    if (setHud) setHud("Clicked Like, confirming...");
+                    await sleep(1400);
+                    if (findLikeBtn().alreadyLiked) {
+                        liked = true;
+                        reason = "like_confirmed";
+                        break;
+                    }
+                } else {
+                    if (setHud) setHud("Waiting for Like button...");
+                }
+                await sleep(800);
+            }
+
+            const status = liked ? "liked" : (clickedLike ? "clicked_unconfirmed" : "no_button");
+            saveHandoff({ nonce, status, reason, consumed: false, at: Date.now(), url: location.href });
+            pushSharedLog(`IG like result: ${status} (${reason})`);
+
+            if (!liked) {
+                if (setHud) setHud(`Not confirmed (${reason}). Stay open / Back manually.`);
+                return;
+            }
+
+            if (setHud) setHud("Like confirmed -> returning...");
+            await sleep(CFG.igCloseDelayMs);
+            if (!CFG.igAutoClose) return;
+            try { window.close(); } catch (_) {}
+            await sleep(600);
+            try { if (history.length > 1) history.back(); } catch (_) {}
             return;
         }
 
@@ -428,6 +523,17 @@
         let reason = "no_follow_btn";
 
         while (Date.now() - t0 < CFG.igFollowWaitMs) {
+            if (hasIgUnavailableError()) {
+                saveHandoff({ nonce, status: "page_unavailable", reason: "page_unavailable", consumed: false, at: Date.now(), url: location.href });
+                pushSharedLog("IG follow error: page_unavailable -> returning to cancel");
+                if (setHud) setHud("Page unavailable -> returning to cancel...");
+                await sleep(CFG.igCloseDelayMs);
+                try { window.close(); } catch (_) {}
+                await sleep(600);
+                try { if (history.length > 1) history.back(); } catch (_) {}
+                return;
+            }
+
             if (isIgConfirmed()) {
                 confirmed = true;
                 reason = "following";
@@ -813,7 +919,7 @@
             for (const el of els) {
                 if (!isVisible(el, root)) continue;
                 const txt = (el.innerText || el.textContent || "").trim();
-                const m = txt.match(/(?:https?:\/\/)?(?:www\.)?instagram\.com\/[A-Za-z0-9._-]+\/?/i);
+                const m = txt.match(/(?:https?:\/\/)?(?:www\.)?instagram\.com\/(?:[A-Za-z0-9._-]+\/?(?:[A-Za-z0-9._/-]*))/i);
                 if (m) return m[0].startsWith("http") ? m[0] : `https://${m[0]}`;
             }
             return lastOpenedUrl || "";
@@ -855,13 +961,31 @@
             return false;
         }
 
-        async function clickCheckFollow(timeoutMs) {
+        async function cancelCurrentTaskAndMoveNext(labelPrefix = "") {
+            addLog(`${labelPrefix}Error page -> Cancel task`);
+            const canceled = await clickAction("Cancel task", 4500, () => findTextEl(CFG.cancelTaskText, false, root), 900);
+            if (canceled) {
+                const confirmed = await clickAction("Yes, cancel it", 4500, () => findTextEl(CFG.confirmCancelText, false, root), 900);
+                if (confirmed) {
+                    addLog(`${labelPrefix}Task canceled -> Next / Start`);
+                }
+            }
+            saveActiveTask({ url: "", count: 0, at: 0 });
+            await sleep(800);
+            const movedNext = await clickAction(CFG.nextText, 3500, null, 500);
+            if (!movedNext) {
+                await clickAction(CFG.startText, 3500, findStartButton, 500);
+            }
+        }
+
+        async function clickCheckButton(timeoutMs) {
             const t0 = Date.now();
             while (running && Date.now() - t0 < timeoutMs) {
                 const el = findCheckButton(root);
                 if (el) {
+                    const label = (el.innerText || el.textContent || "Check").trim();
                     clickElementAtCenter(el);
-                    addLog("Click: Check my follow");
+                    addLog(`Click: ${label}`);
                     await sleep(1000);
                     return true;
                 }
@@ -876,9 +1000,9 @@
 
         async function finishCheckAndNext(dedupKey, labelPrefix = "") {
             await sleep(CFG.beforeCheckDelayMs);
-            const checked = await clickCheckFollow(CFG.checkWaitMs);
+            const checked = await clickCheckButton(CFG.checkWaitMs);
             if (!checked) {
-                addLog(`${labelPrefix}HOLD: Check my follow not clickable`);
+                addLog(`${labelPrefix}HOLD: Check button not clickable`);
                 await sleep(4500);
                 return false;
             }
@@ -929,7 +1053,12 @@
                 saveHandoff({ ...handoffResult, consumed: true });
             }
 
-            if (status !== "following") {
+            if (status === "page_unavailable") {
+                await cancelCurrentTaskAndMoveNext(labelPrefix);
+                return false;
+            }
+
+            if (status !== "following" && status !== "liked") {
                 addLog(`${labelPrefix}Skip unconfirmed (${status}) -> Next task`);
                 saveActiveTask({ url: "", count: 0, at: 0 });
                 await clickAction(CFG.nextText, 4500, null, 500);
@@ -1015,10 +1144,15 @@
                     const active = loadActiveTask();
                     const normH = h && h.url ? normalizeUrl(h.url) : "";
                     const normA = active && active.url ? normalizeUrl(active.url) : "";
-                    if (h && !h.consumed && h.status === "following" && (!normA || !normH || normA === normH)) {
-                        addLog("Rec: already followed (after reload) -> Check first");
+                    if (h && !h.consumed && (h.status === "following" || h.status === "liked") && (!normA || !normH || normA === normH)) {
+                        addLog("Rec: already completed (after reload) -> Check first");
                         saveHandoff({ ...h, consumed: true });
                         await finishCheckAndNext(`reload|${normH || normA}`, "Rec: ");
+                        return true;
+                    }
+                    if (h && !h.consumed && h.status === "page_unavailable") {
+                        saveHandoff({ ...h, consumed: true });
+                        await cancelCurrentTaskAndMoveNext("Rec: ");
                         return true;
                     }
                 }
@@ -1076,12 +1210,6 @@
             if (await handleNoTasksRefresh()) return;
             if (await handleInProgressCardOrModal()) return;
 
-            if (hasPageText(CFG.likeTaskHint, root)) {
-                addLog("Like task detected -> Next task");
-                await clickAction(CFG.nextText, 4000, null, 600);
-                return;
-            }
-
             let startBtn = findStartButton();
             if (!startBtn) {
                 if (isBottomSheetOpen(root) && !findListRowButton(root)) {
@@ -1095,7 +1223,7 @@
                     await sleep(CFG.retryCooldownMs);
                     return;
                 }
-                const openedSheet = await clickAction("Follow on Instagram", 3500, () => findListRowButton(root));
+                const openedSheet = await clickAction("Task row", 3500, () => findListRowButton(root));
                 if (!openedSheet) {
                     if (await handleRateLimitBreak()) return;
                     if (await handleNoConnection()) return;
@@ -1110,11 +1238,6 @@
                     if (await handleRateLimitBreak()) return;
                     if (await handleNoConnection()) return;
                     if (await handleInProgressCardOrModal()) return;
-                    if (hasPageText(CFG.likeTaskHint, root)) {
-                        addLog("Like task sheet -> Next task");
-                        await clickAction(CFG.nextText, 4000, null, 600);
-                        return;
-                    }
                     startBtn = findStartButton();
                     if (startBtn) break;
                     await sleep(450);
@@ -1138,11 +1261,6 @@
                 if (await handleRateLimitBreak()) return;
                 if (await handleNoConnection()) return;
                 if (await handleInProgressCardOrModal()) return;
-                if (hasPageText(CFG.likeTaskHint, root)) {
-                    addLog("Like task after Start -> Next task");
-                    await clickAction(CFG.nextText, 4000, null, 600);
-                    return;
-                }
                 if (findTextEl(CFG.takenText, false, root)) { taken = true; break; }
 
                 const retryBtn = findTextEl(CFG.tryAgainText, false, root);
@@ -1229,7 +1347,7 @@
 
         toggleBtn.addEventListener("click", toggleRun);
 
-        addLog("Ready (v1.9.4 PiP + draggable IG HUD + link fallback).");
+        addLog("Ready (v1.9.5 Like + Check my like + Cancel task on error).");
         if (running) {
             addLog("Resuming cycle...");
             runner();

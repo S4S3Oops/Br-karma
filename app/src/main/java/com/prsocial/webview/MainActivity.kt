@@ -2,8 +2,11 @@ package com.prsocial.webview
 
 import android.annotation.SuppressLint
 import android.app.PictureInPictureParams
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
@@ -11,10 +14,8 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
-import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -74,16 +75,18 @@ class MainActivity : AppCompatActivity() {
 
         wv.addJavascriptInterface(Bridge(), "AndroidBridge")
 
-        wv.webChromeClient = object : WebChromeClient() {
-            override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                return true
-            }
-        }
-
         wv.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val uri = request?.url ?: return true
+                val scheme = (uri.scheme ?: "").lowercase()
                 val host = (uri.host ?: "").lowercase()
+
+                if (scheme == "intent") {
+                    return handleIntentUrl(uri.toString())
+                }
+                if (scheme != "http" && scheme != "https") {
+                    return openExternalSafe(uri)
+                }
 
                 if (!isIg) {
                     val isPr = host == prAllowedHost || host.endsWith(".$prAllowedHost")
@@ -92,15 +95,57 @@ class MainActivity : AppCompatActivity() {
                         openInstagramOverlay(uri.toString())
                         return true
                     }
-                    return true
+                    return openExternalSafe(uri)
                 }
-                return !host.contains("instagram.com")
+
+                if (host.contains("instagram.com")) return false
+                return openExternalSafe(uri)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 injectBridgeAndScript(view)
             }
+        }
+    }
+
+    private fun handleIntentUrl(rawIntentUrl: String): Boolean {
+        return try {
+            val intent = Intent.parseUri(rawIntentUrl, Intent.URI_INTENT_SCHEME)
+            val fallback = intent.getStringExtra("browser_fallback_url")
+            val dataUri = intent.data
+            if (dataUri != null && (dataUri.host ?: "").lowercase().contains("instagram.com")) {
+                openInstagramOverlay(dataUri.toString())
+                return true
+            }
+            if (!fallback.isNullOrBlank()) {
+                val fbUri = Uri.parse(fallback)
+                if ((fbUri.host ?: "").lowercase().contains("instagram.com")) {
+                    openInstagramOverlay(fallback)
+                } else {
+                    openExternalSafe(fbUri)
+                }
+                return true
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            true
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private fun openExternalSafe(uri: Uri): Boolean {
+        return try {
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            true
+        } catch (_: Exception) {
+            true
         }
     }
 
@@ -114,7 +159,6 @@ class MainActivity : AppCompatActivity() {
 
         val bridgeJs = """
             (function() {
-                if (window.__tchBridgeReady) return;
                 window.__tchBridgeReady = true;
                 window.GM_getValue = function(k, def) {
                     try {
@@ -130,38 +174,37 @@ class MainActivity : AppCompatActivity() {
                         if (navigator.clipboard) navigator.clipboard.writeText(String(txt));
                     } catch (_) {}
                 };
-                const origOpen = window.open;
-                window.open = function(url) {
-                    if (url && String(url).includes("instagram.com")) {
-                        AndroidBridge.openIg(String(url));
-                        return null;
-                    }
-                    return origOpen ? origOpen.apply(this, arguments) : null;
-                };
-                const origClose = window.close;
-                window.close = function() {
-                    if (location.hostname.includes("instagram.com")) {
-                        AndroidBridge.closeIg();
-                        return;
-                    }
-                    if (origClose) origClose.apply(this, arguments);
-                };
+                if (!window.__tchOrigOpenWrapped) {
+                    window.__tchOrigOpenWrapped = true;
+                    const origOpen = window.open;
+                    window.open = function(url) {
+                        if (url && String(url).includes("instagram.com")) {
+                            AndroidBridge.openIg(String(url));
+                            return null;
+                        }
+                        return origOpen ? origOpen.apply(this, arguments) : null;
+                    };
+                    const origClose = window.close;
+                    window.close = function() {
+                        if (location.hostname.includes("instagram.com")) {
+                            AndroidBridge.closeIg();
+                            return;
+                        }
+                        if (origClose) origClose.apply(this, arguments);
+                    };
+                }
             })();
         """.trimIndent()
 
         wv.evaluateJavascript(bridgeJs, null)
+
         if (scriptAsset.isNotBlank()) {
             val quoted = JSONObject.quote(scriptAsset)
             val runnerJs = """
                 (function() {
                     try {
-                        var el = document.getElementById('tch-injected-script');
-                        if (!el) {
-                            el = document.createElement('script');
-                            el.id = 'tch-injected-script';
-                            el.textContent = $quoted;
-                            (document.head || document.documentElement).appendChild(el);
-                        }
+                        if (window.__taskCycleHelperLoaded && (document.getElementById('tch-root') || document.getElementById('tch-ig-hud'))) return;
+                        (new Function($quoted))();
                     } catch (e) {}
                 })();
             """.trimIndent()

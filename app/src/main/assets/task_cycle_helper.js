@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Task Cycle Helper (PR.Social + IG v1.9.3)
+// @name         Task Cycle Helper (PR.Social + IG v1.9.4)
 // @namespace    local.task.cycle.helper
-// @version      1.9.3
+// @version      1.9.4
 // @description  Draggable IG worker HUD + PiP layout + external link fallback + hidden guard
 // @match        *://*.pr.social/*
 // @match        *://*.instagram.com/*
@@ -141,7 +141,7 @@
         const st = loadState();
         const list = Array.isArray(st.logs) ? st.logs.slice(-249) : [];
         const t = new Date().toTimeString().slice(0, 8);
-        list.push(`[${t}]${msg}`);
+        list.push(`[${t}] ${msg}`);
         logs = list;
         saveState({
             running,
@@ -356,7 +356,7 @@
         ].join(";");
         box.innerHTML = `
             <div id="tch-ig-hdr" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;cursor:grab;touch-action:none;">
-                <strong style="color:#38bdf8;">IG Worker v1.9.3</strong>
+                <strong style="color:#38bdf8;">IG Worker v1.9.4</strong>
                 <span style="display:flex;gap:4px;">
                     <button id="tch-ig-back" style="background:#1e293b;color:#fff;border:1px solid #475569;border-radius:5px;padding:2px 6px;font-size:10px;">Back</button>
                     <button id="tch-ig-close" style="background:#7f1d1d;color:#fff;border:1px solid #ef4444;border-radius:5px;padding:2px 6px;font-size:10px;">Close</button>
@@ -368,27 +368,30 @@
 
         const hdr = box.querySelector("#tch-ig-hdr");
         let drag = false, sx = 0, sy = 0, ox = startLeft, oy = startTop;
-        hdr.addEventListener("pointerdown", (e) => {
-            if (e.target && e.target.closest("button")) return;
-            drag = true;
-            const r = box.getBoundingClientRect();
-            sx = e.clientX; sy = e.clientY; ox = r.left; oy = r.top;
-            try { hdr.setPointerCapture(e.pointerId); } catch (_) {}
-        });
-        hdr.addEventListener("pointermove", (e) => {
+        const onMove = (e) => {
             if (!drag) return;
             const maxX = Math.max(0, window.innerWidth - box.offsetWidth - 4);
             const maxY = Math.max(0, window.innerHeight - box.offsetHeight - 4);
             const nl = Math.min(maxX, Math.max(0, ox + (e.clientX - sx)));
             const nt = Math.min(maxY, Math.max(0, oy + (e.clientY - sy)));
-            box.style.left = `${nl}px`; box.style.top = `${nt}px`;
-        });
-        hdr.addEventListener("pointerup", () => {
+            box.style.left = `${nl}px`;
+            box.style.top = `${nt}px`;
+        };
+        const onUp = () => {
             if (!drag) return;
             drag = false;
+            document.removeEventListener("pointermove", onMove, true);
+            document.removeEventListener("pointerup", onUp, true);
             saveJson(IG_HUD_POS_KEY, { left: parseFloat(box.style.left) || 16, top: parseFloat(box.style.top) || 16 });
+        };
+        hdr.addEventListener("pointerdown", (e) => {
+            if (e.target && e.target.closest("button")) return;
+            drag = true;
+            const r = box.getBoundingClientRect();
+            sx = e.clientX; sy = e.clientY; ox = r.left; oy = r.top;
+            document.addEventListener("pointermove", onMove, true);
+            document.addEventListener("pointerup", onUp, true);
         });
-        hdr.addEventListener("pointercancel", () => { drag = false; });
 
         const msgEl = box.querySelector("#tch-ig-msg");
         box.querySelector("#tch-ig-back").addEventListener("click", () => {
@@ -405,7 +408,10 @@
         const handoff = loadHandoff();
         const nonce = handoff && handoff.nonce ? String(handoff.nonce) : "";
         const freshHandoff = handoff && (Date.now() - Number(handoff.at || 0) < CFG.handoffMaxAgeMs);
-        if (!state.running && !freshHandoff) return;
+        if (!state.running && !freshHandoff) {
+            initIgHud();
+            return;
+        }
 
         const setHud = initIgHud();
         const isPostUrl = /instagram\.com\/(p|reel|reels|tv)\//i.test(location.href);
@@ -484,9 +490,10 @@
         let consecutiveRowClicks = 0;
 
         const style = document.createElement("style");
+        style.id = "tch-style";
         style.textContent = `
             #tch-root {
-                position: fixed; top: 18px; right: 18px; z-index: 2147483647;
+                position: fixed; top: 72px; right: 14px; z-index: 2147483647;
                 font-family: system-ui, -apple-system, sans-serif; font-size: 12px;
             }
             #tch-mini { display: flex; align-items: center; gap: 6px; touch-action: none; }
@@ -551,7 +558,9 @@
                 max-width: 170px !important; font-size: 9px !important; padding: 5px 6px !important;
             }
         `;
-        document.documentElement.appendChild(style);
+        if (!document.getElementById("tch-style")) {
+            document.documentElement.appendChild(style);
+        }
 
         const root = document.createElement("div");
         root.id = "tch-root";
@@ -580,4 +589,669 @@
                 </div>
                 <div id="tch-info-drawer" class="tch-drawer">
                     <div class="tch-row" style="margin-bottom:6px;">
-                        <button id="tch-copy-info" class="tch-btn
+                        <button id="tch-copy-info" class="tch-btn">Copy Info</button>
+                        <button id="tch-clear-info" class="tch-btn">Clear</button>
+                    </div>
+                    <div id="tch-info-box" class="tch-mono">Info mode off.</div>
+                </div>
+                <div id="tch-log-drawer" class="tch-drawer">
+                    <div class="tch-row" style="margin-bottom:6px;">
+                        <button id="tch-copy-log" class="tch-btn">Copy Log</button>
+                        <button id="tch-clear-log" class="tch-btn">Clear Log</button>
+                    </div>
+                    <div id="tch-log-list" class="tch-mono"></div>
+                </div>
+                <div id="tch-brk-drawer" class="tch-drawer">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;">
+                        <span>Every N OK:</span>
+                        <input id="tch-brk-n" class="tch-input" type="number" min="0" value="${breakAfterSuccess}" />
+                        <span>Break (min):</span>
+                        <input id="tch-brk-m" class="tch-input" type="number" min="0" value="${breakMinutes}" />
+                    </div>
+                    <div class="tch-row">
+                        <button id="tch-brk-save" class="tch-btn primary">Save Break</button>
+                        <button id="tch-brk-reset" class="tch-btn">Reset S</button>
+                    </div>
+                </div>
+            </div>
+        `;
+        document.documentElement.appendChild(root);
+
+        const $ = (s) => root.querySelector(s);
+        const panel = $("#tch-panel");
+        const liveEl = $("#tch-live");
+        const fabRun = $("#tch-fab-run"), fabMenu = $("#tch-fab-menu");
+        const toggleBtn = $("#tch-toggle"), infoBtn = $("#tch-info"), logBtn = $("#tch-log-btn"), brkBtn = $("#tch-brk-btn");
+        const statusEl = $("#tch-status"), countEl = $("#tch-count"), streakEl = $("#tch-streak");
+        const infoDrawer = $("#tch-info-drawer"), logDrawer = $("#tch-log-drawer"), brkDrawer = $("#tch-brk-drawer");
+        const infoBox = $("#tch-info-box"), logList = $("#tch-log-list");
+
+        function syncRunButtons() {
+            fabRun.textContent = running ? "Stop" : "Cycle";
+            fabRun.classList.toggle("stop", running);
+            fabRun.classList.toggle("idle", !running);
+            toggleBtn.textContent = running ? "Stop" : "Start";
+            toggleBtn.classList.toggle("stop", running);
+            toggleBtn.classList.toggle("primary", !running);
+        }
+
+        function setMenuOpen(open) {
+            menuOpen = open;
+            panel.classList.toggle("open", menuOpen);
+        }
+
+        function updateCounterUI() {
+            const cap = breakAfterSuccess > 0 ? breakAfterSuccess : "∞";
+            liveEl.textContent = `OK: ${successCount} · S: ${streakCount}/${cap}`;
+            countEl.textContent = `OK: ${successCount}`;
+            streakEl.textContent = `S: ${streakCount}/${cap}`;
+        }
+
+        function syncFromStorage() {
+            const st = loadState();
+            if (Array.isArray(st.logs)) {
+                logs = st.logs.slice(-250);
+                logList.textContent = logs.join("\n");
+                logList.scrollTop = logList.scrollHeight;
+            }
+            if (Number.isFinite(Number(st.successCount))) successCount = Number(st.successCount);
+            if (Number.isFinite(Number(st.streakCount))) streakCount = Number(st.streakCount);
+            updateCounterUI();
+        }
+
+        function nowTime() { return new Date().toTimeString().slice(0, 8); }
+        function addLog(msg) {
+            const line = `[${nowTime()}] ${msg}`;
+            logs.push(line);
+            if (logs.length > 250) logs.shift();
+            logList.textContent = logs.join("\n");
+            logList.scrollTop = logList.scrollHeight;
+            statusEl.textContent = msg;
+            persistNow();
+        }
+        syncFromStorage();
+
+        document.addEventListener("visibilitychange", () => {
+            if (document.visibilityState === "visible") syncFromStorage();
+        });
+
+        async function waitWhileHidden(labelPrefix = "") {
+            if (!document.hidden) return;
+            addLog(`${labelPrefix}Backgrounded -> waiting for visible window...`);
+            while (running && document.hidden) {
+                await sleep(1200);
+            }
+            if (running) addLog(`${labelPrefix}Visible -> resuming`);
+        }
+
+        function copyText(text, label) {
+            try { if (typeof GM_setClipboard === "function") { GM_setClipboard(text); addLog(`${label} copied`); return; } } catch (_) {}
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text).then(() => addLog(`${label} copied`), () => {});
+            }
+        }
+
+        function attachDrag(handle, onTap) {
+            let drag = false, moved = false, sx = 0, sy = 0, ox = 0, oy = 0;
+            const onMove = (e) => {
+                if (!drag) return;
+                const dx = e.clientX - sx, dy = e.clientY - sy;
+                if (Math.hypot(dx, dy) > 6) moved = true;
+                const maxX = Math.max(0, window.innerWidth - root.offsetWidth - 4);
+                const maxY = Math.max(0, window.innerHeight - root.offsetHeight - 4);
+                root.style.left = `${Math.min(maxX, Math.max(0, ox + dx))}px`;
+                root.style.top = `${Math.min(maxY, Math.max(0, oy + dy))}px`;
+            };
+            const onUp = () => {
+                if (!drag) return;
+                drag = false;
+                document.removeEventListener("pointermove", onMove, true);
+                document.removeEventListener("pointerup", onUp, true);
+                if (!moved && typeof onTap === "function") onTap();
+            };
+            handle.addEventListener("pointerdown", (e) => {
+                drag = true; moved = false;
+                const r = root.getBoundingClientRect();
+                sx = e.clientX; sy = e.clientY; ox = r.left; oy = r.top;
+                root.style.right = "auto"; root.style.left = `${ox}px`; root.style.top = `${oy}px`;
+                document.addEventListener("pointermove", onMove, true);
+                document.addEventListener("pointerup", onUp, true);
+            });
+        }
+
+        attachDrag(fabRun, () => toggleRun());
+        attachDrag(fabMenu, () => setMenuOpen(!menuOpen));
+        attachDrag($("#tch-hdr"), null);
+
+        let hoveredEl = null;
+        document.addEventListener("mouseover", (e) => {
+            if (!infoMode || root.contains(e.target)) return;
+            if (hoveredEl) hoveredEl.classList.remove("tch-hover-outline");
+            hoveredEl = e.target;
+            hoveredEl.classList.add("tch-hover-outline");
+        }, true);
+
+        document.addEventListener("click", (e) => {
+            if (!infoMode || root.contains(e.target)) return;
+            e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+            const el = e.target;
+            const r = el.getBoundingClientRect();
+            lastInfo = {
+                tag: el.tagName.toLowerCase(),
+                text: (el.innerText || el.textContent || "").trim().slice(0, 120),
+                href: el.getAttribute("href") || "",
+                rect: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) }
+            };
+            infoBox.textContent = JSON.stringify(lastInfo, null, 2);
+            infoDrawer.classList.add("open");
+            addLog(`Info: <${lastInfo.tag}> "${lastInfo.text || lastInfo.href}"`);
+        }, true);
+
+        infoBtn.addEventListener("click", () => {
+            infoMode = !infoMode;
+            infoBtn.classList.toggle("active", infoMode);
+            infoDrawer.classList.toggle("open", infoMode);
+            if (!infoMode && hoveredEl) { hoveredEl.classList.remove("tch-hover-outline"); hoveredEl = null; }
+            addLog(infoMode ? "Info mode ON" : "Info mode OFF");
+        });
+        logBtn.addEventListener("click", () => { syncFromStorage(); logDrawer.classList.toggle("open"); });
+        brkBtn.addEventListener("click", () => brkDrawer.classList.toggle("open"));
+
+        $("#tch-brk-save").addEventListener("click", () => {
+            breakAfterSuccess = Math.max(0, Number($("#tch-brk-n").value || 0));
+            breakMinutes = Math.max(0, Number($("#tch-brk-m").value || 0));
+            updateCounterUI();
+            persistNow();
+            addLog(`Break rule: every ${breakAfterSuccess || "OFF"} OK -> ${breakMinutes}m`);
+        });
+        $("#tch-brk-reset").addEventListener("click", () => {
+            streakCount = 0;
+            updateCounterUI();
+            persistNow();
+            addLog("Streak S reset to 0");
+        });
+
+        $("#tch-copy-info").addEventListener("click", () => lastInfo && copyText(JSON.stringify(lastInfo, null, 2), "Info"));
+        $("#tch-clear-info").addEventListener("click", () => { lastInfo = null; infoBox.textContent = "Cleared."; });
+        $("#tch-copy-log").addEventListener("click", () => copyText(logs.join("\n"), "Log"));
+        $("#tch-clear-log").addEventListener("click", () => { logs = []; logList.textContent = ""; persistNow(); });
+
+        function findStartButton() {
+            const btns = Array.from(document.querySelectorAll("button,[role='button']")).filter((el) => isVisible(el, root) && !isDisabled(el));
+            return btns.find((el) => (el.innerText || "").trim().toLowerCase().startsWith("start")) || null;
+        }
+
+        function findIgLink() {
+            const anchor = Array.from(document.querySelectorAll("a[href]")).find(
+                (a) => isVisible(a, root) && (a.href.toLowerCase().includes(CFG.linkHost) || (a.innerText || "").toLowerCase().includes(CFG.linkHost))
+            );
+            if (anchor) return anchor;
+
+            const hostEl = Array.from(document.querySelectorAll("div,span,p,a,button")).find((el) => {
+                if (!isVisible(el, root)) return false;
+                const txt = (el.innerText || el.textContent || "").trim().toLowerCase();
+                return txt.startsWith("www.instagram.com/") || txt.startsWith("instagram.com/");
+            });
+            if (hostEl) {
+                const row = hostEl.closest("div,section,article") || hostEl.parentElement;
+                if (row) {
+                    const actionBtn = Array.from(row.querySelectorAll("button,a,[role='button']"))
+                        .find((el) => isVisible(el, root) && !isDisabled(el) && el.getBoundingClientRect().width <= 80);
+                    if (actionBtn) return actionBtn;
+                }
+                return hostEl;
+            }
+            return null;
+        }
+
+        function extractTargetUrlFromPage() {
+            const anchor = Array.from(document.querySelectorAll("a[href]")).find(
+                (a) => isVisible(a, root) && a.href.toLowerCase().includes("instagram.com/")
+            );
+            if (anchor) return anchor.href;
+            const els = Array.from(document.querySelectorAll("div,span,p,a"));
+            for (const el of els) {
+                if (!isVisible(el, root)) continue;
+                const txt = (el.innerText || el.textContent || "").trim();
+                const m = txt.match(/(?:https?:\/\/)?(?:www\.)?instagram\.com\/[A-Za-z0-9._-]+\/?/i);
+                if (m) return m[0].startsWith("http") ? m[0] : `https://${m[0]}`;
+            }
+            return lastOpenedUrl || "";
+        }
+
+        async function openIgTarget(igLink, nonce, labelPrefix = "") {
+            const targetUrl = extractTargetUrlFromPage() || (igLink && igLink.href) || "";
+            saveHandoff({ nonce, status: "pending", consumed: false, at: Date.now(), url: targetUrl });
+
+            if (igLink) {
+                clickElementAtCenter(igLink);
+                await sleep(1200);
+            }
+            const afterUrl = extractTargetUrlFromPage() || targetUrl;
+            if (!lastOpenedUrl && afterUrl && window.AndroidBridge && typeof window.AndroidBridge.openIg === "function") {
+                try {
+                    window.AndroidBridge.openIg(afterUrl);
+                    lastOpenedUrl = afterUrl;
+                    addLog(`${labelPrefix}Fallback openIg: ${afterUrl}`);
+                    return afterUrl;
+                } catch (_) {}
+            }
+            addLog(`${labelPrefix}Opened IG: ${afterUrl || "link"}`);
+            return afterUrl;
+        }
+
+        async function clickAction(label, timeoutMs = 4000, customFinder = null, gapMs = CFG.actionGapMs) {
+            const t0 = Date.now();
+            while (running && Date.now() - t0 < timeoutMs) {
+                const el = customFinder ? customFinder() : findTextEl(label, false, root);
+                if (el && !isDisabled(el)) {
+                    clickElementAtCenter(el);
+                    addLog(`Click: ${label}`);
+                    if (gapMs > 0) await sleep(gapMs);
+                    return true;
+                }
+                await sleep(450);
+            }
+            return false;
+        }
+
+        async function clickCheckFollow(timeoutMs) {
+            const t0 = Date.now();
+            while (running && Date.now() - t0 < timeoutMs) {
+                const el = findCheckButton(root);
+                if (el) {
+                    clickElementAtCenter(el);
+                    addLog("Click: Check my follow");
+                    await sleep(1000);
+                    return true;
+                }
+                await sleep(500);
+            }
+            return false;
+        }
+
+        function makeNonce() {
+            return `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        }
+
+        async function finishCheckAndNext(dedupKey, labelPrefix = "") {
+            await sleep(CFG.beforeCheckDelayMs);
+            const checked = await clickCheckFollow(CFG.checkWaitMs);
+            if (!checked) {
+                addLog(`${labelPrefix}HOLD: Check my follow not clickable`);
+                await sleep(4500);
+                return false;
+            }
+
+            await sleep(CFG.beforeNextDelayMs);
+            const movedNext = await clickAction(CFG.nextText, 6000, null, 400);
+
+            lastCheckedKey = dedupKey;
+            successCount += 1;
+            streakCount += 1;
+            consecutiveRowClicks = 0;
+            saveActiveTask({ url: "", count: 0, at: 0 });
+            updateCounterUI();
+            persistNow();
+            addLog(`${labelPrefix}OK #${successCount} (S:${streakCount})${movedNext ? " -> Next" : ""}`);
+            return true;
+        }
+
+        async function waitForIgReturnAndConfirm(nonce, targetUrl, labelPrefix = "") {
+            const retStart = Date.now();
+            let handoffResult = null;
+            const normTarget = normalizeUrl(targetUrl);
+
+            while (running && Date.now() - retStart < CFG.followPollMs) {
+                if (document.hidden) {
+                    await sleep(1000);
+                    continue;
+                }
+                const h = loadHandoff();
+                const normH = h && h.url ? normalizeUrl(h.url) : "";
+                const matched = h && !h.consumed && h.status && h.status !== "pending" &&
+                    (h.nonce === nonce || (normTarget && normH && normH === normTarget));
+                if (matched) {
+                    handoffResult = h;
+                    break;
+                }
+                await sleep(900);
+            }
+
+            syncFromStorage();
+            if (!running) return false;
+
+            const status = handoffResult ? handoffResult.status : "timeout";
+            const reason = handoffResult && handoffResult.reason ? ` (${handoffResult.reason})` : "";
+            addLog(`${labelPrefix}IG handoff: ${status}${reason}`);
+
+            if (handoffResult) {
+                saveHandoff({ ...handoffResult, consumed: true });
+            }
+
+            if (status !== "following") {
+                addLog(`${labelPrefix}Skip unconfirmed (${status}) -> Next task`);
+                saveActiveTask({ url: "", count: 0, at: 0 });
+                await clickAction(CFG.nextText, 4500, null, 500);
+                return false;
+            }
+
+            const dedupKey = `${nonce}|${normTarget}`;
+            if (lastCheckedKey === dedupKey) {
+                addLog(`${labelPrefix}Already checked -> Next task`);
+                await clickAction(CFG.nextText, 5000, null, 400);
+                return false;
+            }
+
+            return finishCheckAndNext(dedupKey, labelPrefix);
+        }
+
+        async function maybeTakeBreak() {
+            if (!running || breakAfterSuccess <= 0 || breakMinutes <= 0) return;
+            if (streakCount < breakAfterSuccess) return;
+
+            const totalMs = Math.round(breakMinutes * 60 * 1000);
+            const endAt = Date.now() + totalMs;
+            addLog(`Break ${breakMinutes}m after ${streakCount} OK tasks...`);
+            while (running && Date.now() < endAt) {
+                const remSec = Math.ceil((endAt - Date.now()) / 1000);
+                statusEl.textContent = `Break left: ${Math.floor(remSec / 60)}m ${remSec % 60}s`;
+                await sleep(5000);
+            }
+            streakCount = 0;
+            updateCounterUI();
+            persistNow();
+            if (running) addLog("Break over -> resuming cycle");
+        }
+
+        async function handleRateLimitBreak() {
+            const waitMs = getRateLimitWaitMs(root);
+            if (!waitMs) return false;
+
+            const endAt = Date.now() + waitMs;
+            const totalMin = Math.ceil(waitMs / 60000);
+            addLog(`Hourly limit break ~${totalMin}m -> waiting...`);
+            while (running && Date.now() < endAt) {
+                const nextWaitMs = getRateLimitWaitMs(root);
+                const remSec = Math.ceil((endAt - Date.now()) / 1000);
+                statusEl.textContent = `Limit wait: ${Math.floor(remSec / 60)}m ${remSec % 60}s`;
+                if (!nextWaitMs && remSec <= 15) break;
+                await sleep(5000);
+            }
+            if (running) {
+                addLog("Limit wait over -> resuming tasks");
+                await handleNoTasksRefresh();
+            }
+            return true;
+        }
+
+        async function handleNoConnection() {
+            if (!hasPageText(CFG.noConnectionText, root)) return false;
+            addLog("No connection -> Try again");
+            const retried = await clickAction("Try again", 3500, () => findTextEl(CFG.tryAgainText, false, root), CFG.tryAgainWaitMs);
+            if (!retried) {
+                await handleNoTasksRefresh();
+                await sleep(CFG.retryCooldownMs);
+            }
+            return true;
+        }
+
+        async function handleInProgressCardOrModal() {
+            const hasModal = hasPageText(CFG.inProgressModalText, root);
+            const hasCard = hasPageText(CFG.inProgressText, root) && findAnyLabel(CFG.continueLabels, false, root);
+            if (!hasModal && !hasCard) return false;
+
+            lastOpenedUrl = "";
+            addLog("In-progress task -> Continue");
+            await clickAction("Continue", 3500, () => findAnyLabel(CFG.continueLabels, false, root));
+
+            let igLink = null;
+            const scanStart = Date.now();
+            while (running && Date.now() - scanStart < 7000) {
+                if (await handleRateLimitBreak()) return true;
+                if (await handleNoConnection()) return true;
+                if (findCheckButton(root)) {
+                    const h = loadHandoff();
+                    const active = loadActiveTask();
+                    const normH = h && h.url ? normalizeUrl(h.url) : "";
+                    const normA = active && active.url ? normalizeUrl(active.url) : "";
+                    if (h && !h.consumed && h.status === "following" && (!normA || !normH || normA === normH)) {
+                        addLog("Rec: already followed (after reload) -> Check first");
+                        saveHandoff({ ...h, consumed: true });
+                        await finishCheckAndNext(`reload|${normH || normA}`, "Rec: ");
+                        return true;
+                    }
+                }
+                igLink = findIgLink();
+                if (igLink || lastOpenedUrl) break;
+                await sleep(450);
+            }
+            if (!running) return true;
+
+            const targetUrl = extractTargetUrlFromPage() || (igLink && igLink.href) || "";
+            if (!targetUrl && !igLink) {
+                addLog("Rec: no IG link -> Next task");
+                await clickAction(CFG.nextText, 4000, null, 500);
+                return true;
+            }
+
+            const normUrl = normalizeUrl(targetUrl);
+            const active = loadActiveTask();
+            const isSame = active.url && normalizeUrl(active.url) === normUrl && (Date.now() - Number(active.at || 0) < 300000);
+            const retryCount = isSame ? Number(active.count || 0) + 1 : 1;
+            saveActiveTask({ url: targetUrl, count: retryCount, at: Date.now() });
+
+            if (retryCount > CFG.maxSameUrlRetries) {
+                addLog(`Rec: same URL loop (${retryCount}) -> Next task`);
+                saveActiveTask({ url: "", count: 0, at: 0 });
+                await clickAction(CFG.nextText, 4500, null, 500);
+                return true;
+            }
+
+            const nonce = makeNonce();
+            const openedUrl = await openIgTarget(igLink, nonce, `Rec #${retryCount}: `);
+            await waitForIgReturnAndConfirm(nonce, openedUrl || targetUrl, "Rec: ");
+            return true;
+        }
+
+        async function handleNoTasksRefresh() {
+            if (!hasPageText(CFG.noTasksText, root)) return false;
+            addLog("No tasks -> clicking Tasks to refresh");
+            const clicked = await clickAction("Tasks", 3500, () => {
+                const els = Array.from(document.querySelectorAll("a,button,[role='button']"));
+                return els.find((el) => isVisible(el, root) && (el.innerText || "").trim().toLowerCase() === CFG.tasksNavText) || null;
+            }, 2500);
+            if (!clicked) await sleep(CFG.retryCooldownMs);
+            return true;
+        }
+
+        async function runCycle() {
+            if (!running) return;
+            await waitWhileHidden("");
+            if (!running) return;
+            lastOpenedUrl = "";
+
+            if (await handleRateLimitBreak()) return;
+            if (await handleNoConnection()) return;
+            if (await handleNoTasksRefresh()) return;
+            if (await handleInProgressCardOrModal()) return;
+
+            if (hasPageText(CFG.likeTaskHint, root)) {
+                addLog("Like task detected -> Next task");
+                await clickAction(CFG.nextText, 4000, null, 600);
+                return;
+            }
+
+            let startBtn = findStartButton();
+            if (!startBtn) {
+                if (isBottomSheetOpen(root) && !findListRowButton(root)) {
+                    await sleep(1200);
+                    return;
+                }
+                if (consecutiveRowClicks >= CFG.maxRowClicksWithoutStart) {
+                    consecutiveRowClicks = 0;
+                    addLog("Row loop guard -> Tasks refresh");
+                    await handleNoTasksRefresh();
+                    await sleep(CFG.retryCooldownMs);
+                    return;
+                }
+                const openedSheet = await clickAction("Follow on Instagram", 3500, () => findListRowButton(root));
+                if (!openedSheet) {
+                    if (await handleRateLimitBreak()) return;
+                    if (await handleNoConnection()) return;
+                    if (await handleNoTasksRefresh()) return;
+                    addLog(`Row not found -> wait ${CFG.retryCooldownMs}ms`);
+                    await sleep(CFG.retryCooldownMs);
+                    return;
+                }
+                consecutiveRowClicks += 1;
+                const tSheet = Date.now();
+                while (running && Date.now() - tSheet < CFG.sheetWaitMs) {
+                    if (await handleRateLimitBreak()) return;
+                    if (await handleNoConnection()) return;
+                    if (await handleInProgressCardOrModal()) return;
+                    if (hasPageText(CFG.likeTaskHint, root)) {
+                        addLog("Like task sheet -> Next task");
+                        await clickAction(CFG.nextText, 4000, null, 600);
+                        return;
+                    }
+                    startBtn = findStartButton();
+                    if (startBtn) break;
+                    await sleep(450);
+                }
+            }
+            if (!running || !startBtn) return;
+
+            consecutiveRowClicks = 0;
+            const nonce = makeNonce();
+            saveHandoff({ nonce, status: "pending", consumed: false, at: Date.now() });
+            clickElementAtCenter(startBtn);
+            addLog("Click: Start");
+            await sleep(CFG.actionGapMs);
+
+            let igLink = null;
+            let taken = false;
+            let tryAgainCount = 0;
+            const scanStart = Date.now();
+
+            while (running && Date.now() - scanStart < CFG.linkWaitMs) {
+                if (await handleRateLimitBreak()) return;
+                if (await handleNoConnection()) return;
+                if (await handleInProgressCardOrModal()) return;
+                if (hasPageText(CFG.likeTaskHint, root)) {
+                    addLog("Like task after Start -> Next task");
+                    await clickAction(CFG.nextText, 4000, null, 600);
+                    return;
+                }
+                if (findTextEl(CFG.takenText, false, root)) { taken = true; break; }
+
+                const retryBtn = findTextEl(CFG.tryAgainText, false, root);
+                if (retryBtn && tryAgainCount < CFG.maxTryAgainPerCycle) {
+                    tryAgainCount += 1;
+                    clickElementAtCenter(retryBtn);
+                    addLog(`Click: Try again (#${tryAgainCount})`);
+                    await sleep(CFG.tryAgainWaitMs);
+                    const reStart = findStartButton();
+                    if (reStart) {
+                        saveHandoff({ nonce, status: "pending", consumed: false, at: Date.now() });
+                        clickElementAtCenter(reStart);
+                        addLog("Click: Start (after Try again)");
+                        await sleep(CFG.actionGapMs);
+                    }
+                    continue;
+                }
+
+                igLink = findIgLink();
+                if (igLink || lastOpenedUrl) break;
+                await sleep(500);
+            }
+            if (!running) return;
+
+            if (taken) {
+                addLog("All places are taken -> Next task -> Start");
+                await clickAction(CFG.nextText, 5000, null, 400);
+                await sleep(CFG.takenNextDelayMs);
+                await clickAction(CFG.startText, 5000, findStartButton);
+                return;
+            }
+
+            const targetUrl = extractTargetUrlFromPage() || (igLink && igLink.href) || "";
+            if (!targetUrl && !igLink) {
+                addLog("No IG link -> Next task");
+                await clickAction(CFG.nextText, 4000, null, 400);
+                return;
+            }
+
+            saveActiveTask({ url: targetUrl, count: 1, at: Date.now() });
+            const openedUrl = await openIgTarget(igLink, nonce, "");
+
+            const ok = await waitForIgReturnAndConfirm(nonce, openedUrl || targetUrl, "");
+            if (!ok || !running) return;
+
+            await maybeTakeBreak();
+            if (!running) return;
+
+            addLog(`Waiting ${CFG.afterCycleWaitMs / 1000}s -> Start again...`);
+            await sleep(CFG.afterCycleWaitMs);
+        }
+
+        let loopActive = false;
+        async function runner() {
+            if (loopActive) return;
+            loopActive = true;
+            try {
+                while (running) {
+                    try {
+                        await runCycle();
+                    } catch (e) {
+                        if (running) addLog(`ERR: ${e && e.message ? e.message : e}`);
+                        await sleep(CFG.retryCooldownMs);
+                    }
+                }
+            } finally {
+                loopActive = false;
+            }
+        }
+
+        function toggleRun() {
+            running = !running;
+            persistNow();
+            syncRunButtons();
+            if (running) {
+                if (infoMode) { infoMode = false; infoBtn.classList.remove("active"); }
+                setMenuOpen(false);
+                addLog("Cycle started");
+                runner();
+            } else {
+                addLog("Cycle stopped");
+            }
+        }
+
+        toggleBtn.addEventListener("click", toggleRun);
+
+        addLog("Ready (v1.9.4 PiP + draggable IG HUD + link fallback).");
+        if (running) {
+            addLog("Resuming cycle...");
+            runner();
+        }
+    }
+
+    function boot() {
+        if (isInstagram) {
+            runInstagramWorker();
+        } else if (isPrSocial) {
+            initPrSocialUI();
+        }
+    }
+
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", boot, { once: true });
+    } else {
+        boot();
+    }
+
+    setInterval(() => {
+        if (isPrSocial && !document.getElementById("tch-root")) initPrSocialUI();
+        if (isInstagram && !document.getElementById("tch-ig-hud")) runInstagramWorker();
+    }, 1500);
+})();

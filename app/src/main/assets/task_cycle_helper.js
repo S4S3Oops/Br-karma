@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Task Cycle Helper (PR.Social + IG v1.9.1)
+// @name         Task Cycle Helper (PR.Social + IG v1.9.2)
 // @namespace    local.task.cycle.helper
-// @version      1.9.1
-// @description  Fix reload-induced Continue loop: Check-first on reload, persistent handoff URL, same-URL breaker
+// @version      1.9.2
+// @description  Draggable IG worker HUD + external link fallback + loop breaker
 // @match        *://*.pr.social/*
 // @match        *://*.instagram.com/*
 // @grant        GM_setClipboard
@@ -20,6 +20,7 @@
     const STATE_KEY = "task_cycle_state_v1";
     const HANDOFF_KEY = "task_cycle_ig_handoff_v1";
     const ACTIVE_TASK_KEY = "task_cycle_active_task_v1";
+    const IG_HUD_POS_KEY = "task_cycle_ig_hud_pos_v1";
 
     const CFG = {
         rowText: "follow on instagram",
@@ -38,31 +39,29 @@
         nextText: "next task",
         linkHost: "instagram.com",
 
-        // Pacing
         actionGapMs: 1900,
         beforeCheckDelayMs: 1800,
         beforeNextDelayMs: 800,
         sheetWaitMs: 7000,
-        linkWaitMs: 13000,
+        linkWaitMs: 12000,
         tryAgainWaitMs: 4200,
         retryCooldownMs: 6500,
         rateLimitBufferMs: 15000,
         rateLimitFallbackMs: 600000,
         takenNextDelayMs: 2600,
         handoffMaxAgeMs: 180000,
-        igFollowWaitMs: 26000,
+        igFollowWaitMs: 24000,
         igConfirmWaitMs: 10000,
         igCloseDelayMs: 1800,
         igAutoClose: true,
-        igUpperMaxY: 560,
-        followPollMs: 60000,
-        checkWaitMs: 24000,
-        afterCycleWaitMs: 5500,
-        maxTryAgainPerCycle: 3,
+        igUpperMaxY: 620,
+        followPollMs: 38000,
+        checkWaitMs: 22000,
+        afterCycleWaitMs: 5000,
+        maxTryAgainPerCycle: 2,
         maxRowClicksWithoutStart: 2,
-        maxSameUrlRetries: 2,
+        maxSameUrlRetries: 1,
 
-        // Break rule
         breakAfterSuccess: 40,
         breakMinutes: 10
     };
@@ -341,16 +340,23 @@
         if (document.getElementById("tch-ig-hud")) return null;
         const box = document.createElement("div");
         box.id = "tch-ig-hud";
+
+        const savedPos = loadJson(IG_HUD_POS_KEY, null);
+        const startLeft = savedPos && Number.isFinite(Number(savedPos.left)) ? Number(savedPos.left) : 16;
+        const startTop = savedPos && Number.isFinite(Number(savedPos.top))
+            ? Number(savedPos.top)
+            : Math.max(16, window.innerHeight - 135);
+
         box.style.cssText = [
-            "position:fixed", "bottom:16px", "left:16px", "z-index:2147483647",
+            "position:fixed", `left:${startLeft}px`, `top:${startTop}px`, "z-index:2147483647",
             "background:#12161f", "color:#f8fafc", "border:1px solid #38bdf8",
             "border-radius:10px", "padding:8px 10px", "font-size:11px",
             "font-family:system-ui,-apple-system,sans-serif", "max-width:270px",
-            "box-shadow:0 10px 24px rgba(0,0,0,0.5)"
+            "box-shadow:0 10px 24px rgba(0,0,0,0.5)", "touch-action:none"
         ].join(";");
         box.innerHTML = `
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
-                <strong style="color:#38bdf8;">IG Worker v1.9.1</strong>
+            <div id="tch-ig-hdr" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;cursor:grab;touch-action:none;">
+                <strong style="color:#38bdf8;">IG Worker v1.9.2</strong>
                 <span style="display:flex;gap:4px;">
                     <button id="tch-ig-back" style="background:#1e293b;color:#fff;border:1px solid #475569;border-radius:5px;padding:2px 6px;font-size:10px;">Back</button>
                     <button id="tch-ig-close" style="background:#7f1d1d;color:#fff;border:1px solid #ef4444;border-radius:5px;padding:2px 6px;font-size:10px;">Close</button>
@@ -359,6 +365,32 @@
             <div id="tch-ig-msg" style="color:#cbd5e1;word-break:break-word;">Scanning...</div>
         `;
         document.documentElement.appendChild(box);
+
+        const hdr = box.querySelector("#tch-ig-hdr");
+        let drag = false, sx = 0, sy = 0, ox = startLeft, oy = startTop;
+        hdr.addEventListener("pointerdown", (e) => {
+            if (e.target && e.target.closest("button")) return;
+            drag = true;
+            const r = box.getBoundingClientRect();
+            sx = e.clientX; sy = e.clientY; ox = r.left; oy = r.top;
+            try { hdr.setPointerCapture(e.pointerId); } catch (_) {}
+        });
+        hdr.addEventListener("pointermove", (e) => {
+            if (!drag) return;
+            const maxX = Math.max(0, window.innerWidth - box.offsetWidth - 4);
+            const maxY = Math.max(0, window.innerHeight - box.offsetHeight - 4);
+            const nl = Math.min(maxX, Math.max(0, ox + (e.clientX - sx)));
+            const nt = Math.min(maxY, Math.max(0, oy + (e.clientY - sy)));
+            box.style.left = `${nl}px`;
+            box.style.top = `${nt}px`;
+        });
+        hdr.addEventListener("pointerup", () => {
+            if (!drag) return;
+            drag = false;
+            saveJson(IG_HUD_POS_KEY, { left: parseFloat(box.style.left) || 16, top: parseFloat(box.style.top) || 16 });
+        });
+        hdr.addEventListener("pointercancel", () => { drag = false; });
+
         const msgEl = box.querySelector("#tch-ig-msg");
         box.querySelector("#tch-ig-back").addEventListener("click", () => {
             try { if (history.length > 1) history.back(); } catch (_) {}
@@ -723,9 +755,62 @@
         }
 
         function findIgLink() {
-            return Array.from(document.querySelectorAll("a[href]")).find(
+            const anchor = Array.from(document.querySelectorAll("a[href]")).find(
                 (a) => isVisible(a, root) && (a.href.toLowerCase().includes(CFG.linkHost) || (a.innerText || "").toLowerCase().includes(CFG.linkHost))
-            ) || null;
+            );
+            if (anchor) return anchor;
+
+            const hostEl = Array.from(document.querySelectorAll("div,span,p,a,button")).find((el) => {
+                if (!isVisible(el, root)) return false;
+                const txt = (el.innerText || el.textContent || "").trim().toLowerCase();
+                return txt.startsWith("www.instagram.com/") || txt.startsWith("instagram.com/");
+            });
+            if (hostEl) {
+                const row = hostEl.closest("div,section,article") || hostEl.parentElement;
+                if (row) {
+                    const actionBtn = Array.from(row.querySelectorAll("button,a,[role='button']"))
+                        .find((el) => isVisible(el, root) && !isDisabled(el) && el.getBoundingClientRect().width <= 80);
+                    if (actionBtn) return actionBtn;
+                }
+                return hostEl;
+            }
+            return null;
+        }
+
+        function extractTargetUrlFromPage() {
+            const anchor = Array.from(document.querySelectorAll("a[href]")).find(
+                (a) => isVisible(a, root) && a.href.toLowerCase().includes("instagram.com/")
+            );
+            if (anchor) return anchor.href;
+            const els = Array.from(document.querySelectorAll("div,span,p,a"));
+            for (const el of els) {
+                if (!isVisible(el, root)) continue;
+                const txt = (el.innerText || el.textContent || "").trim();
+                const m = txt.match(/(?:https?:\/\/)?(?:www\.)?instagram\.com\/[A-Za-z0-9._-]+\/?/i);
+                if (m) return m[0].startsWith("http") ? m[0] : `https://${m[0]}`;
+            }
+            return lastOpenedUrl || "";
+        }
+
+        async function openIgTarget(igLink, nonce, labelPrefix = "") {
+            const targetUrl = extractTargetUrlFromPage() || (igLink && igLink.href) || "";
+            saveHandoff({ nonce, status: "pending", consumed: false, at: Date.now(), url: targetUrl });
+
+            if (igLink) {
+                clickElementAtCenter(igLink);
+                await sleep(1200);
+            }
+            const afterUrl = extractTargetUrlFromPage() || targetUrl;
+            if (!lastOpenedUrl && afterUrl && window.AndroidBridge && typeof window.AndroidBridge.openIg === "function") {
+                try {
+                    window.AndroidBridge.openIg(afterUrl);
+                    lastOpenedUrl = afterUrl;
+                    addLog(`${labelPrefix}Fallback openIg: ${afterUrl}`);
+                    return afterUrl;
+                } catch (_) {}
+            }
+            addLog(`${labelPrefix}Opened IG: ${afterUrl || "link"}`);
+            return afterUrl;
         }
 
         async function clickAction(label, timeoutMs = 4000, customFinder = null, gapMs = CFG.actionGapMs) {
@@ -814,8 +899,9 @@
             }
 
             if (status !== "following") {
-                addLog(`${labelPrefix}Not following -> holding before Check`);
-                await sleep(4000);
+                addLog(`${labelPrefix}Skip unconfirmed (${status}) -> Next task`);
+                saveActiveTask({ url: "", count: 0, at: 0 });
+                await clickAction(CFG.nextText, 4500, null, 500);
                 return false;
             }
 
@@ -911,10 +997,10 @@
             }
             if (!running) return true;
 
-            const targetUrl = igLink ? (igLink.href || "link") : lastOpenedUrl;
-            if (!targetUrl) {
-                addLog("Rec: no IG link found -> holding");
-                await sleep(4000);
+            const targetUrl = extractTargetUrlFromPage() || (igLink && igLink.href) || "";
+            if (!targetUrl && !igLink) {
+                addLog("Rec: no IG link -> Next task");
+                await clickAction(CFG.nextText, 4000, null, 500);
                 return true;
             }
 
@@ -925,23 +1011,15 @@
             saveActiveTask({ url: targetUrl, count: retryCount, at: Date.now() });
 
             if (retryCount > CFG.maxSameUrlRetries) {
-                addLog(`Rec: same URL loop (${retryCount}) -> trying Check directly`);
-                if (findCheckButton(root)) {
-                    await finishCheckAndNext(`breaker|${normUrl}`, "Rec: ");
-                    return true;
-                }
-                addLog("Rec: loop breaker -> skipping to Next task");
+                addLog(`Rec: same URL loop (${retryCount}) -> Next task`);
                 saveActiveTask({ url: "", count: 0, at: 0 });
-                await clickAction(CFG.nextText, 5000, null, 600);
+                await clickAction(CFG.nextText, 4500, null, 500);
                 return true;
             }
 
             const nonce = makeNonce();
-            saveHandoff({ nonce, status: "pending", consumed: false, at: Date.now(), url: targetUrl });
-
-            if (igLink) clickElementAtCenter(igLink);
-            addLog(`Opened IG (recovered #${retryCount}): ${targetUrl}`);
-            await waitForIgReturnAndConfirm(nonce, targetUrl, "Rec: ");
+            const openedUrl = await openIgTarget(igLink, nonce, `Rec #${retryCount}: `);
+            await waitForIgReturnAndConfirm(nonce, openedUrl || targetUrl, "Rec: ");
             return true;
         }
 
@@ -1064,20 +1142,17 @@
                 return;
             }
 
-            const targetUrl = igLink ? (igLink.href || "link") : lastOpenedUrl;
-            if (!targetUrl) {
+            const targetUrl = extractTargetUrlFromPage() || (igLink && igLink.href) || "";
+            if (!targetUrl && !igLink) {
                 addLog("No IG link -> Next task");
                 await clickAction(CFG.nextText, 4000, null, 400);
                 return;
             }
 
             saveActiveTask({ url: targetUrl, count: 1, at: Date.now() });
-            saveHandoff({ nonce, status: "pending", consumed: false, at: Date.now(), url: targetUrl });
+            const openedUrl = await openIgTarget(igLink, nonce, "");
 
-            if (igLink) clickElementAtCenter(igLink);
-            addLog(`Opened IG: ${targetUrl}`);
-
-            const ok = await waitForIgReturnAndConfirm(nonce, targetUrl, "");
+            const ok = await waitForIgReturnAndConfirm(nonce, openedUrl || targetUrl, "");
             if (!ok || !running) return;
 
             await maybeTakeBreak();
@@ -1121,7 +1196,7 @@
 
         toggleBtn.addEventListener("click", toggleRun);
 
-        addLog("Ready (v1.9.1 reload Check-first + loop breaker).");
+        addLog("Ready (v1.9.2 draggable IG HUD + link fallback).");
         if (running) {
             addLog("Resuming cycle...");
             runner();

@@ -1,13 +1,15 @@
 package com.prsocial.webview
 
 import android.annotation.SuppressLint
-import android.content.Intent
+import android.app.PictureInPictureParams
+import android.content.res.Configuration
 import android.graphics.Color
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
+import android.util.Rational
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -19,12 +21,13 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
+import kotlin.math.abs
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var container: FrameLayout
     private lateinit var prWebView: WebView
+    private lateinit var pipBtn: Button
     private var igWebView: WebView? = null
 
     private val prStartUrl = "https://pr.social/"
@@ -154,7 +157,8 @@ class MainActivity : AppCompatActivity() {
         }
         configureWebView(wv, isIg = true)
         igWebView = wv
-        container.addView(wv)
+        val idx = container.indexOfChild(pipBtn).takeIf { it >= 0 } ?: container.childCount
+        container.addView(wv, idx)
         wv.loadUrl(url)
     }
 
@@ -167,23 +171,18 @@ class MainActivity : AppCompatActivity() {
         CookieManager.getInstance().flush()
     }
 
-    private fun minimizeToBubble() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
-            Toast.makeText(this, "Display over other apps permission din", Toast.LENGTH_LONG).show()
-            val intent = Intent(
-                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:$packageName")
-            )
-            startActivity(intent)
+    private fun enterPipModeNow() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            Toast.makeText(this, "Ei Android version-e PiP supported na", Toast.LENGTH_SHORT).show()
             return
         }
-
-        val serviceIntent = Intent(this, FloatingBubbleService::class.java)
-        ContextCompat.startForegroundService(this, serviceIntent)
-        moveTaskToBack(true)
+        val params = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(9, 16))
+            .build()
+        enterPictureInPictureMode(params)
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
+    @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -200,11 +199,11 @@ class MainActivity : AppCompatActivity() {
         container.addView(prWebView)
         prWebView.loadUrl(prStartUrl)
 
-        val bubbleBtn = Button(this).apply {
-            text = "Bubble"
+        pipBtn = Button(this).apply {
+            text = "PiP"
             textSize = 11f
             setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#1E293B"))
+            setBackgroundColor(Color.parseColor("#0F766E"))
             alpha = 0.92f
             val padH = (12 * resources.displayMetrics.density).toInt()
             val padV = (6 * resources.displayMetrics.density).toInt()
@@ -213,20 +212,57 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                gravity = Gravity.BOTTOM or Gravity.END
-                val m = (16 * resources.displayMetrics.density).toInt()
-                setMargins(m, m, m, m)
+                gravity = Gravity.TOP or Gravity.START
+                leftMargin = (24 * resources.displayMetrics.density).toInt()
+                topMargin = (560 * resources.displayMetrics.density).toInt()
             }
-            setOnClickListener { minimizeToBubble() }
+
+            var downRawX = 0f
+            var downRawY = 0f
+            var startLeft = 0
+            var startTop = 0
+            var moved = false
+
+            setOnTouchListener { v, event ->
+                val lp = v.layoutParams as FrameLayout.LayoutParams
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downRawX = event.rawX
+                        downRawY = event.rawY
+                        startLeft = lp.leftMargin
+                        startTop = lp.topMargin
+                        moved = false
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = (event.rawX - downRawX).toInt()
+                        val dy = (event.rawY - downRawY).toInt()
+                        if (abs(dx) > 8 || abs(dy) > 8) moved = true
+                        val maxX = (container.width - v.width).coerceAtLeast(0)
+                        val maxY = (container.height - v.height).coerceAtLeast(0)
+                        lp.leftMargin = (startLeft + dx).coerceIn(0, maxX)
+                        lp.topMargin = (startTop + dy).coerceIn(0, maxY)
+                        v.layoutParams = lp
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        if (!moved) enterPipModeNow()
+                        true
+                    }
+                    else -> false
+                }
+            }
         }
-        container.addView(bubbleBtn)
+        container.addView(pipBtn)
     }
 
-    override fun onResume() {
-        super.onResume()
-        stopService(Intent(this, FloatingBubbleService::class.java).apply {
-            action = FloatingBubbleService.ACTION_STOP
-        })
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        pipBtn.visibility = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
+        val flag = if (isInPictureInPictureMode) "true" else "false"
+        val js = "document.documentElement.classList.toggle('tch-pip', $flag);"
+        prWebView.evaluateJavascript(js, null)
+        igWebView?.evaluateJavascript(js, null)
     }
 
     override fun onPause() {

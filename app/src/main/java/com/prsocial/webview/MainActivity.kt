@@ -2,17 +2,12 @@ package com.prsocial.webview
 
 import android.annotation.SuppressLint
 import android.app.PictureInPictureParams
-import android.content.ActivityNotFoundException
-import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
 import android.view.Gravity
-import android.view.MotionEvent
-import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -24,14 +19,11 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import org.json.JSONObject
-import kotlin.math.abs
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var container: FrameLayout
     private lateinit var prWebView: WebView
-    private lateinit var pipBtn: Button
     private var igWebView: WebView? = null
 
     private val prStartUrl = "https://pr.social/"
@@ -78,15 +70,7 @@ class MainActivity : AppCompatActivity() {
         wv.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val uri = request?.url ?: return true
-                val scheme = (uri.scheme ?: "").lowercase()
                 val host = (uri.host ?: "").lowercase()
-
-                if (scheme == "intent") {
-                    return handleIntentUrl(uri.toString())
-                }
-                if (scheme != "http" && scheme != "https") {
-                    return openExternalSafe(uri)
-                }
 
                 if (!isIg) {
                     val isPr = host == prAllowedHost || host.endsWith(".$prAllowedHost")
@@ -95,57 +79,15 @@ class MainActivity : AppCompatActivity() {
                         openInstagramOverlay(uri.toString())
                         return true
                     }
-                    return openExternalSafe(uri)
+                    return true
                 }
-
-                if (host.contains("instagram.com")) return false
-                return openExternalSafe(uri)
+                return !host.contains("instagram.com")
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 injectBridgeAndScript(view)
             }
-        }
-    }
-
-    private fun handleIntentUrl(rawIntentUrl: String): Boolean {
-        return try {
-            val intent = Intent.parseUri(rawIntentUrl, Intent.URI_INTENT_SCHEME)
-            val fallback = intent.getStringExtra("browser_fallback_url")
-            val dataUri = intent.data
-            if (dataUri != null && (dataUri.host ?: "").lowercase().contains("instagram.com")) {
-                openInstagramOverlay(dataUri.toString())
-                return true
-            }
-            if (!fallback.isNullOrBlank()) {
-                val fbUri = Uri.parse(fallback)
-                if ((fbUri.host ?: "").lowercase().contains("instagram.com")) {
-                    openInstagramOverlay(fallback)
-                } else {
-                    openExternalSafe(fbUri)
-                }
-                return true
-            }
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(intent)
-            true
-        } catch (_: Exception) {
-            true
-        }
-    }
-
-    private fun openExternalSafe(uri: Uri): Boolean {
-        return try {
-            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            startActivity(intent)
-            true
-        } catch (_: ActivityNotFoundException) {
-            true
-        } catch (_: Exception) {
-            true
         }
     }
 
@@ -159,6 +101,7 @@ class MainActivity : AppCompatActivity() {
 
         val bridgeJs = """
             (function() {
+                if (window.__tchBridgeReady) return;
                 window.__tchBridgeReady = true;
                 window.GM_getValue = function(k, def) {
                     try {
@@ -174,41 +117,28 @@ class MainActivity : AppCompatActivity() {
                         if (navigator.clipboard) navigator.clipboard.writeText(String(txt));
                     } catch (_) {}
                 };
-                if (!window.__tchOrigOpenWrapped) {
-                    window.__tchOrigOpenWrapped = true;
-                    const origOpen = window.open;
-                    window.open = function(url) {
-                        if (url && String(url).includes("instagram.com")) {
-                            AndroidBridge.openIg(String(url));
-                            return null;
-                        }
-                        return origOpen ? origOpen.apply(this, arguments) : null;
-                    };
-                    const origClose = window.close;
-                    window.close = function() {
-                        if (location.hostname.includes("instagram.com")) {
-                            AndroidBridge.closeIg();
-                            return;
-                        }
-                        if (origClose) origClose.apply(this, arguments);
-                    };
-                }
+                const origOpen = window.open;
+                window.open = function(url) {
+                    if (url && String(url).includes("instagram.com")) {
+                        AndroidBridge.openIg(String(url));
+                        return null;
+                    }
+                    return origOpen ? origOpen.apply(this, arguments) : null;
+                };
+                const origClose = window.close;
+                window.close = function() {
+                    if (location.hostname.includes("instagram.com")) {
+                        AndroidBridge.closeIg();
+                        return;
+                    }
+                    if (origClose) origClose.apply(this, arguments);
+                };
             })();
         """.trimIndent()
 
         wv.evaluateJavascript(bridgeJs, null)
-
         if (scriptAsset.isNotBlank()) {
-            val quoted = JSONObject.quote(scriptAsset)
-            val runnerJs = """
-                (function() {
-                    try {
-                        if (window.__taskCycleHelperLoaded && (document.getElementById('tch-root') || document.getElementById('tch-ig-hud'))) return;
-                        (new Function($quoted))();
-                    } catch (e) {}
-                })();
-            """.trimIndent()
-            wv.evaluateJavascript(runnerJs, null)
+            wv.evaluateJavascript(scriptAsset, null)
         }
     }
 
@@ -223,8 +153,7 @@ class MainActivity : AppCompatActivity() {
         }
         configureWebView(wv, isIg = true)
         igWebView = wv
-        val idx = container.indexOfChild(pipBtn).takeIf { it >= 0 } ?: container.childCount
-        container.addView(wv, idx)
+        container.addView(wv)
         wv.loadUrl(url)
     }
 
@@ -237,18 +166,29 @@ class MainActivity : AppCompatActivity() {
         CookieManager.getInstance().flush()
     }
 
-    private fun enterPipModeNow() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+    private fun enterPipMode() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(9, 16))
+                .build()
+            enterPictureInPictureMode(params)
+        } else {
             Toast.makeText(this, "Ei Android version-e PiP supported na", Toast.LENGTH_SHORT).show()
-            return
         }
-        val params = PictureInPictureParams.Builder()
-            .setAspectRatio(Rational(9, 16))
-            .build()
-        enterPictureInPictureMode(params)
     }
 
-    @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (isInPictureInPictureMode) {
+            prWebView.onResume()
+            prWebView.resumeTimers()
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -265,11 +205,11 @@ class MainActivity : AppCompatActivity() {
         container.addView(prWebView)
         prWebView.loadUrl(prStartUrl)
 
-        pipBtn = Button(this).apply {
+        val pipBtn = Button(this).apply {
             text = "PiP"
             textSize = 11f
             setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#0F766E"))
+            setBackgroundColor(Color.parseColor("#1E293B"))
             alpha = 0.92f
             val padH = (12 * resources.displayMetrics.density).toInt()
             val padV = (6 * resources.displayMetrics.density).toInt()
@@ -278,61 +218,22 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                gravity = Gravity.TOP or Gravity.START
-                leftMargin = (24 * resources.displayMetrics.density).toInt()
-                topMargin = (560 * resources.displayMetrics.density).toInt()
+                gravity = Gravity.BOTTOM or Gravity.END
+                val m = (16 * resources.displayMetrics.density).toInt()
+                setMargins(m, m, m, m)
             }
-
-            var downRawX = 0f
-            var downRawY = 0f
-            var startLeft = 0
-            var startTop = 0
-            var moved = false
-
-            setOnTouchListener { v, event ->
-                val lp = v.layoutParams as FrameLayout.LayoutParams
-                when (event.action) {
-                    MotionEvent.ACTION_DOWN -> {
-                        downRawX = event.rawX
-                        downRawY = event.rawY
-                        startLeft = lp.leftMargin
-                        startTop = lp.topMargin
-                        moved = false
-                        true
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        val dx = (event.rawX - downRawX).toInt()
-                        val dy = (event.rawY - downRawY).toInt()
-                        if (abs(dx) > 8 || abs(dy) > 8) moved = true
-                        val maxX = (container.width - v.width).coerceAtLeast(0)
-                        val maxY = (container.height - v.height).coerceAtLeast(0)
-                        lp.leftMargin = (startLeft + dx).coerceIn(0, maxX)
-                        lp.topMargin = (startTop + dy).coerceIn(0, maxY)
-                        v.layoutParams = lp
-                        true
-                    }
-                    MotionEvent.ACTION_UP -> {
-                        if (!moved) enterPipModeNow()
-                        true
-                    }
-                    else -> false
-                }
-            }
+            setOnClickListener { enterPipMode() }
         }
         container.addView(pipBtn)
     }
 
-    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
-        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        pipBtn.visibility = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
-        val flag = if (isInPictureInPictureMode) "true" else "false"
-        val js = "document.documentElement.classList.toggle('tch-pip', $flag);"
-        prWebView.evaluateJavascript(js, null)
-        igWebView?.evaluateJavascript(js, null)
-    }
-
     override fun onPause() {
         super.onPause()
+        CookieManager.getInstance().flush()
+    }
+
+    override fun onStop() {
+        super.onStop()
         CookieManager.getInstance().flush()
     }
 

@@ -11,8 +11,10 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -21,6 +23,7 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import org.json.JSONObject
 import kotlin.math.abs
 
 class MainActivity : AppCompatActivity() {
@@ -70,6 +73,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         wv.addJavascriptInterface(Bridge(), "AndroidBridge")
+
+        wv.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                return true
+            }
+        }
 
         wv.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
@@ -142,7 +151,21 @@ class MainActivity : AppCompatActivity() {
 
         wv.evaluateJavascript(bridgeJs, null)
         if (scriptAsset.isNotBlank()) {
-            wv.evaluateJavascript(scriptAsset, null)
+            val quoted = JSONObject.quote(scriptAsset)
+            val runnerJs = """
+                (function() {
+                    try {
+                        var el = document.getElementById('tch-injected-script');
+                        if (!el) {
+                            el = document.createElement('script');
+                            el.id = 'tch-injected-script';
+                            el.textContent = $quoted;
+                            (document.head || document.documentElement).appendChild(el);
+                        }
+                    } catch (e) {}
+                })();
+            """.trimIndent()
+            wv.evaluateJavascript(runnerJs, null)
         }
     }
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Task Cycle Helper (PR.Social + IG v1.9.5)
 // @namespace    local.task.cycle.helper
-// @version      1.9.5
+// @version      1.9.5.1
 // @description  Like + Follow support, Check my like, Cancel task on error page, Draggable IG worker HUD + PiP layout
 // @match        *://*.pr.social/*
 // @match        *://*.instagram.com/*
@@ -42,31 +42,31 @@
         nextText: "next task",
         linkHost: "instagram.com",
 
-        actionGapMs: 1900,
-        beforeCheckDelayMs: 1800,
-        beforeNextDelayMs: 800,
-        sheetWaitMs: 7000,
-        linkWaitMs: 12000,
-        tryAgainWaitMs: 4200,
-        retryCooldownMs: 6500,
+        actionGapMs: 650,
+        beforeCheckDelayMs: 600,
+        beforeNextDelayMs: 350,
+        sheetWaitMs: 5500,
+        linkWaitMs: 9500,
+        tryAgainWaitMs: 1800,
+        retryCooldownMs: 3000,
         rateLimitBufferMs: 15000,
         rateLimitFallbackMs: 600000,
-        takenNextDelayMs: 2600,
+        takenNextDelayMs: 1100,
         handoffMaxAgeMs: 180000,
-        igFollowWaitMs: 24000,
-        igLikeWaitMs: 24000,
-        igConfirmWaitMs: 10000,
-        igCloseDelayMs: 1800,
+        igFollowWaitMs: 18000,
+        igLikeWaitMs: 18000,
+        igConfirmWaitMs: 7000,
+        igCloseDelayMs: 700,
         igAutoClose: true,
         igUpperMaxY: 620,
-        followPollMs: 38000,
-        checkWaitMs: 22000,
-        afterCycleWaitMs: 5000,
+        followPollMs: 32000,
+        checkWaitMs: 15000,
+        afterCycleWaitMs: 1500,
         maxTryAgainPerCycle: 2,
         maxRowClicksWithoutStart: 2,
         maxSameUrlRetries: 1,
 
-        breakAfterSuccess: 40,
+        breakAfterSuccess: 100,
         breakMinutes: 10
     };
 

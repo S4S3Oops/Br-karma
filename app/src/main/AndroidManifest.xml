@@ -5,7 +5,7 @@
 
     <application
         android:allowBackup="true"
-        android:label="PR Social"
+        android:label="PR Socialv2"
         android:supportsRtl="true"
         android:theme="@style/Theme.AppCompat.Light.NoActionBar"
         android:usesCleartextTraffic="true">

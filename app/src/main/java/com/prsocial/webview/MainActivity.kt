@@ -1,4 +1,4 @@
-package com.prsocial.webview
+package com.prsocialv2.webview
 
 import android.annotation.SuppressLint
 import android.app.PictureInPictureParams

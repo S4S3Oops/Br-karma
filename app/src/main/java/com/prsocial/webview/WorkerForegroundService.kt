@@ -1,4 +1,4 @@
-package com.prsocial.webview
+package com.prsocialv4.webview
 
 import android.app.Notification
 import android.app.NotificationChannel

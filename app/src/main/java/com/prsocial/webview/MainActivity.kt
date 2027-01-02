@@ -2,15 +2,12 @@ package com.prsocial.webview
 
 import android.annotation.SuppressLint
 import android.app.PictureInPictureParams
-import android.content.Intent
 import android.content.res.Configuration
-import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Rational
-import android.view.Gravity
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -18,9 +15,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Button
 import android.widget.FrameLayout
-import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -70,6 +65,28 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun closeIg() {
             runOnUiThread { closeInstagramOverlay() }
+        }
+
+        @JavascriptInterface
+        fun openScriptManager() {
+            runOnUiThread { showScriptMenuDialog() }
+        }
+
+        @JavascriptInterface
+        fun enterPip() {
+            runOnUiThread { enterPipMode() }
+        }
+
+        @JavascriptInterface
+        fun reloadScripts() {
+            runOnUiThread { reloadActiveWebViews() }
+        }
+
+        @JavascriptInterface
+        fun getScriptStatus(): String {
+            val mode = getScriptMode()
+            val name = prefs.getString(PREF_CUSTOM_SCRIPT_NAME, "custom_script.js") ?: "custom_script.js"
+            return if (mode == MODE_CUSTOM) "Custom: $name" else "Default (assets)"
         }
     }
 
@@ -145,6 +162,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun reloadActiveWebViews() {
+        prWebView.evaluateJavascript("window.__taskCycleHelperLoaded = false;", null)
+        igWebView?.evaluateJavascript("window.__taskCycleHelperLoaded = false;", null)
         prWebView.reload()
         igWebView?.reload()
     }
@@ -258,6 +277,18 @@ class MainActivity : AppCompatActivity() {
                         if (navigator.clipboard) navigator.clipboard.writeText(String(txt));
                     } catch (_) {}
                 };
+                window.TCH_openScriptMenu = function() {
+                    try { if (window.AndroidBridge && AndroidBridge.openScriptManager) AndroidBridge.openScriptManager(); } catch (_) {}
+                };
+                window.TCH_enterPip = function() {
+                    try { if (window.AndroidBridge && AndroidBridge.enterPip) AndroidBridge.enterPip(); } catch (_) {}
+                };
+                window.TCH_reloadScripts = function() {
+                    try { if (window.AndroidBridge && AndroidBridge.reloadScripts) AndroidBridge.reloadScripts(); } catch (_) {}
+                };
+                window.TCH_getScriptStatus = function() {
+                    try { return (window.AndroidBridge && AndroidBridge.getScriptStatus) ? AndroidBridge.getScriptStatus() : "Default"; } catch (_) { return "Default"; }
+                };
                 const origOpen = window.open;
                 window.open = function(url) {
                     if (url && String(url).includes("instagram.com")) {
@@ -346,52 +377,10 @@ class MainActivity : AppCompatActivity() {
         container.addView(prWebView)
         prWebView.loadUrl(prStartUrl)
 
-        val density = resources.displayMetrics.density
-        val controlsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                gravity = Gravity.BOTTOM or Gravity.END
-                val m = (16 * density).toInt()
-                setMargins(m, m, m, m)
-            }
+        try {
+            WorkerForegroundService.start(this)
+        } catch (_: Exception) {
         }
-
-        val scriptBtn = Button(this).apply {
-            text = "Script"
-            textSize = 10f
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#0F766E"))
-            alpha = 0.94f
-            val padH = (10 * density).toInt()
-            val padV = (6 * density).toInt()
-            setPadding(padH, padV, padH, padV)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                rightMargin = (8 * density).toInt()
-            }
-            setOnClickListener { showScriptMenuDialog() }
-        }
-
-        val pipBtn = Button(this).apply {
-            text = "PiP"
-            textSize = 10f
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#1E293B"))
-            alpha = 0.92f
-            val padH = (12 * density).toInt()
-            val padV = (6 * density).toInt()
-            setPadding(padH, padV, padH, padV)
-            setOnClickListener { enterPipMode() }
-        }
-
-        controlsRow.addView(scriptBtn)
-        controlsRow.addView(pipBtn)
-        container.addView(controlsRow)
     }
 
     override fun onPause() {

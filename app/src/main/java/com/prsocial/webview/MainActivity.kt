@@ -1,4 +1,4 @@
-package com.prsocialv2.webview
+package com.prsocialv3.webview
 
 import android.annotation.SuppressLint
 import android.app.PictureInPictureParams
@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Rational
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -24,6 +25,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var container: FrameLayout
     private lateinit var prWebView: WebView
+    private lateinit var pipBtn: Button
     private var igWebView: WebView? = null
 
     private val prStartUrl = "https://pr.social/"
@@ -31,13 +33,26 @@ class MainActivity : AppCompatActivity() {
 
     private val prefs by lazy { getSharedPreferences("tch_bridge_prefs", MODE_PRIVATE) }
 
+    private val scriptAsset by lazy {
+        try {
+            assets.open("task_cycle_helper.js").bufferedReader().use { it.readText() }
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     inner class Bridge {
         @JavascriptInterface
         fun getValue(key: String): String = prefs.getString(key, "") ?: ""
 
         @JavascriptInterface
         fun setValue(key: String, value: String) {
-            prefs.edit().putString(key, value).apply()
+            val editor = prefs.edit().putString(key, value)
+            if (key.contains("handoff") || key.contains("active_task")) {
+                editor.commit()
+            } else {
+                editor.apply()
+            }
         }
 
         @JavascriptInterface
@@ -62,6 +77,7 @@ class MainActivity : AppCompatActivity() {
             domStorageEnabled = true
             databaseEnabled = true
             cacheMode = WebSettings.LOAD_DEFAULT
+            mediaPlaybackRequiresUserGesture = false
             userAgentString = userAgentString.replace("; wv", "")
         }
 
@@ -71,12 +87,13 @@ class MainActivity : AppCompatActivity() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val uri = request?.url ?: return true
                 val host = (uri.host ?: "").lowercase()
+                val fullUrl = uri.toString()
 
                 if (!isIg) {
                     val isPr = host == prAllowedHost || host.endsWith(".$prAllowedHost")
                     if (isPr) return false
-                    if (host.contains("instagram.com")) {
-                        openInstagramOverlay(uri.toString())
+                    if (host.contains("instagram.com") || fullUrl.contains("instagram.com")) {
+                        openInstagramOverlay(fullUrl)
                         return true
                     }
                     return true
@@ -93,16 +110,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun injectBridgeAndScript(wv: WebView?) {
         wv ?: return
-        val scriptAsset = try {
-            assets.open("task_cycle_helper.js").bufferedReader().use { it.readText() }
-        } catch (_: Exception) {
-            ""
-        }
 
         val bridgeJs = """
             (function() {
-                if (window.__tchBridgeReady) return;
-                window.__tchBridgeReady = true;
                 window.GM_getValue = function(k, def) {
                     try {
                         const v = AndroidBridge.getValue(String(k));
@@ -117,22 +127,25 @@ class MainActivity : AppCompatActivity() {
                         if (navigator.clipboard) navigator.clipboard.writeText(String(txt));
                     } catch (_) {}
                 };
-                const origOpen = window.open;
-                window.open = function(url) {
-                    if (url && String(url).includes("instagram.com")) {
-                        AndroidBridge.openIg(String(url));
-                        return null;
-                    }
-                    return origOpen ? origOpen.apply(this, arguments) : null;
-                };
-                const origClose = window.close;
-                window.close = function() {
-                    if (location.hostname.includes("instagram.com")) {
-                        AndroidBridge.closeIg();
-                        return;
-                    }
-                    if (origClose) origClose.apply(this, arguments);
-                };
+                if (!window.__tchHooksInstalled) {
+                    window.__tchHooksInstalled = true;
+                    const origOpen = window.open;
+                    window.open = function(url) {
+                        if (url && String(url).includes("instagram.com")) {
+                            AndroidBridge.openIg(String(url));
+                            return null;
+                        }
+                        return origOpen ? origOpen.apply(this, arguments) : null;
+                    };
+                    const origClose = window.close;
+                    window.close = function() {
+                        if (location.hostname.includes("instagram.com")) {
+                            AndroidBridge.closeIg();
+                            return;
+                        }
+                        if (origClose) origClose.apply(this, arguments);
+                    };
+                }
             })();
         """.trimIndent()
 
@@ -144,7 +157,7 @@ class MainActivity : AppCompatActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun openInstagramOverlay(url: String) {
-        closeInstagramOverlay()
+        destroyIgWebViewOnly()
         val wv = WebView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -153,16 +166,28 @@ class MainActivity : AppCompatActivity() {
         }
         configureWebView(wv, isIg = true)
         igWebView = wv
-        container.addView(wv)
+        container.addView(wv, container.indexOfChild(pipBtn).coerceAtLeast(0))
         wv.loadUrl(url)
     }
 
-    private fun closeInstagramOverlay() {
+    private fun destroyIgWebViewOnly() {
         igWebView?.let { wv ->
-            container.removeView(wv)
-            wv.destroy()
+            try {
+                wv.stopLoading()
+                wv.webViewClient = WebViewClient()
+                wv.loadUrl("about:blank")
+                wv.clearHistory()
+                wv.removeAllViews()
+                container.removeView(wv)
+                wv.destroy()
+            } catch (_: Exception) {
+            }
         }
         igWebView = null
+    }
+
+    private fun closeInstagramOverlay() {
+        destroyIgWebViewOnly()
         CookieManager.getInstance().flush()
     }
 
@@ -182,9 +207,11 @@ class MainActivity : AppCompatActivity() {
         newConfig: Configuration
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        pipBtn.visibility = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
         if (isInPictureInPictureMode) {
             prWebView.onResume()
             prWebView.resumeTimers()
+            igWebView?.onResume()
         }
     }
 
@@ -205,9 +232,9 @@ class MainActivity : AppCompatActivity() {
         container.addView(prWebView)
         prWebView.loadUrl(prStartUrl)
 
-        val pipBtn = Button(this).apply {
+        pipBtn = Button(this).apply {
             text = "PiP"
-            textSize = 11f
+            textSize = 10f
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#1E293B"))
             alpha = 0.92f
@@ -235,6 +262,17 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         CookieManager.getInstance().flush()
+    }
+
+    override fun onDestroy() {
+        destroyIgWebViewOnly()
+        try {
+            prWebView.stopLoading()
+            prWebView.removeAllViews()
+            prWebView.destroy()
+        } catch (_: Exception) {
+        }
+        super.onDestroy()
     }
 
     @Deprecated("Use OnBackPressedDispatcher in production")

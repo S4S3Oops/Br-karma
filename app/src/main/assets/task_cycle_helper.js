@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Task Cycle Helper (PR.Social + IG v1.9.5)
+// @name         Task Cycle Helper (PR.Social + IG v1.9.7-fix)
 // @namespace    local.task.cycle.helper
-// @version      1.9.5.1
-// @description  Like + Follow support, Check my like, Cancel task on error page, Draggable IG worker HUD + PiP layout
+// @version      1.9.7-fix
+// @description  Strict nonce handoff, IG single-flight lock, Like fallback, 90s watchdog
 // @match        *://*.pr.social/*
 // @match        *://*.instagram.com/*
 // @grant        GM_setClipboard
@@ -32,7 +32,6 @@
         rateLimitText: "a break to keep your accounts safe",
         noTasksText: "no tasks on instagram right now",
         tasksNavText: "tasks",
-        likeTaskHint: "open the post and like it",
         inProgressText: "task in progress",
         inProgressModalText: "you have another task in progress",
         continueLabels: ["open that task", "continue"],
@@ -42,36 +41,41 @@
         nextText: "next task",
         linkHost: "instagram.com",
 
-        actionGapMs: 650,
-        beforeCheckDelayMs: 600,
-        beforeNextDelayMs: 350,
-        sheetWaitMs: 5500,
-        linkWaitMs: 9500,
-        tryAgainWaitMs: 1800,
-        retryCooldownMs: 3000,
+        actionGapMs: 1200,
+        verifyTimeoutMs: 3500,
+        beforeCheckDelayMs: 1800,
+        beforeNextDelayMs: 900,
+        sheetWaitMs: 8000,
+        linkWaitMs: 13000,
+        tryAgainWaitMs: 4200,
+        retryCooldownMs: 5000,
         rateLimitBufferMs: 15000,
         rateLimitFallbackMs: 600000,
-        takenNextDelayMs: 1100,
+        takenNextDelayMs: 1500,
         handoffMaxAgeMs: 180000,
-        igFollowWaitMs: 18000,
-        igLikeWaitMs: 18000,
-        igConfirmWaitMs: 7000,
-        igCloseDelayMs: 700,
+        igFollowWaitMs: 24000,
+        igLikeWaitMs: 24000,
+        igConfirmWaitMs: 10000,
+        igCloseDelayMs: 1800,
         igAutoClose: true,
         igUpperMaxY: 620,
-        followPollMs: 32000,
-        checkWaitMs: 15000,
-        afterCycleWaitMs: 1500,
+        followPollMs: 38000,
+        checkWaitMs: 22000,
+        afterCycleWaitMs: 3500,
         maxTryAgainPerCycle: 2,
         maxRowClicksWithoutStart: 2,
         maxSameUrlRetries: 1,
+        maxStuckSameStep: 3,
+        watchdogMs: 90000,
 
-        breakAfterSuccess: 100,
+        breakAfterSuccess: 40,
         breakMinutes: 10
     };
 
     const isInstagram = location.hostname.toLowerCase().includes("instagram.com");
     const isPrSocial = location.hostname.toLowerCase().includes("pr.social");
+
+    let igBusy = false;
 
     function gmGet(key, fallback) {
         try {
@@ -136,6 +140,11 @@
     let infoMode = false;
     let lastInfo = null;
     let lastOpenedUrl = "";
+    let lastProgressAt = Date.now();
+
+    function markProgress() {
+        lastProgressAt = Date.now();
+    }
 
     function persistNow() {
         saveState({ running, successCount, streakCount, breakAfterSuccess, breakMinutes, logs });
@@ -161,6 +170,19 @@
         return String(u || "").split("?")[0].replace(/\/+$/, "").toLowerCase();
     }
 
+    function closeIgNow() {
+        try {
+            if (window.AndroidBridge && typeof window.AndroidBridge.closeIg === "function") {
+                window.AndroidBridge.closeIg();
+                return;
+            }
+        } catch (_) {}
+        try { window.close(); } catch (_) {}
+        setTimeout(() => {
+            try { if (history.length > 1) history.back(); } catch (_) {}
+        }, 600);
+    }
+
     const origOpen = window.open;
     window.open = function (url, ...args) {
         if (url) lastOpenedUrl = String(url);
@@ -184,27 +206,28 @@
     }
 
     function realClick(el) {
-        if (!el) return;
+        if (!el) return false;
         const target = el.closest("button,a,[role='button']") || el;
+        if (isDisabled(target)) return false;
         try { target.scrollIntoView({ block: "center", inline: "nearest" }); } catch (_) {}
         try { target.focus({ preventScroll: true }); } catch (_) {}
         try { target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true })); } catch (_) {}
         try { target.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true })); } catch (_) {}
         try { target.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true })); } catch (_) {}
         try { HTMLElement.prototype.click.call(target); } catch (_) { target.click(); }
+        return true;
     }
 
     function clickElementAtCenter(el) {
-        if (!el) return;
+        if (!el || isDisabled(el)) return false;
         const r = el.getBoundingClientRect();
         const cx = r.left + r.width / 2;
         const cy = r.top + r.height / 2;
         const topEl = document.elementFromPoint(cx, cy);
-        if (topEl && (el.contains(topEl) || topEl === el)) {
-            realClick(topEl);
-            return;
+        if (topEl && (el.contains(topEl) || topEl === el) && !isDisabled(topEl)) {
+            return realClick(topEl);
         }
-        realClick(el);
+        return realClick(el);
     }
 
     function findTextEl(needle, exact = false, panelEl = null) {
@@ -214,8 +237,10 @@
         for (const el of els) {
             if (!isVisible(el, panelEl)) continue;
             const txt = (el.innerText || el.textContent || "").trim().toLowerCase();
-            if (exact ? txt === q : (txt === q || (txt.length <= 60 && txt.includes(q)))) {
-                return el.closest("button,a,[role='button']") || el;
+            const match = exact ? txt === q : (txt === q || (txt.length <= 60 && txt.includes(q)));
+            if (match) {
+                const target = el.closest("button,a,[role='button']") || el;
+                if (!isDisabled(target)) return target;
             }
         }
         return null;
@@ -250,6 +275,20 @@
         return false;
     }
 
+    function getScreenFingerprint(panelEl = null) {
+        const bodyTxt = ((document.body && (document.body.innerText || document.body.textContent)) || "")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 420)
+            .toLowerCase();
+        const btns = Array.from(document.querySelectorAll("button,[role='button']"))
+            .filter((el) => isVisible(el, panelEl))
+            .map((el) => `${(el.innerText || "").trim().toLowerCase().slice(0, 24)}:${isDisabled(el) ? 1 : 0}`)
+            .slice(0, 12)
+            .join("|");
+        return `${location.pathname}::${btns}::${bodyTxt}`;
+    }
+
     function hasIgUnavailableError() {
         const txt = ((document.body && (document.body.innerText || document.body.textContent)) || "").toLowerCase();
         return (
@@ -266,7 +305,6 @@
         const q = CFG.rateLimitText.toLowerCase();
         const els = Array.from(document.querySelectorAll("p,b,h1,h2,h3,div,span"));
         let matchedText = "";
-
         for (const el of els) {
             if (!isVisible(el, panelEl)) continue;
             const txt = (el.innerText || el.textContent || "").trim();
@@ -276,16 +314,13 @@
             }
         }
         if (!matchedText) return 0;
-
         let totalMs = 0;
         const hrMatch = matchedText.match(/(\d+)\s*(?:hr|hrs|hour|hours)\b/i);
         const minMatch = matchedText.match(/(\d+)\s*(?:min|mins|minute|minutes)\b/i);
         const secMatch = matchedText.match(/(\d+)\s*(?:sec|secs|second|seconds)\b/i);
-
         if (hrMatch) totalMs += Number(hrMatch[1]) * 3600000;
         if (minMatch) totalMs += Number(minMatch[1]) * 60000;
         if (secMatch) totalMs += Number(secMatch[1]) * 1000;
-
         if (totalMs <= 0) totalMs = CFG.rateLimitFallbackMs;
         return totalMs + CFG.rateLimitBufferMs;
     }
@@ -327,6 +362,14 @@
                 if (isVisible(btn)) return { alreadyLiked: false, el: btn };
             }
         }
+        const btns = Array.from(document.querySelectorAll("button[aria-label],[role='button'][aria-label]"));
+        for (const btn of btns) {
+            if (!isVisible(btn)) continue;
+            const aria = (btn.getAttribute("aria-label") || "").trim().toLowerCase();
+            const pressed = btn.getAttribute("aria-pressed");
+            if (aria === "unlike" || (aria === "like" && pressed === "true")) return { alreadyLiked: true, el: null };
+            if (aria === "like") return { alreadyLiked: false, el: btn };
+        }
         return { alreadyLiked: false, el: null };
     }
 
@@ -338,15 +381,12 @@
                 return r.top >= 0 && r.top <= CFG.igUpperMaxY;
             })
             .sort((a, b) => (a.tagName === "BUTTON" ? -1 : 1) - (b.tagName === "BUTTON" ? -1 : 1));
-
         for (const el of candidates) {
             const txt = (el.innerText || el.textContent || "").trim().toLowerCase();
             const aria = (el.getAttribute("aria-label") || "").trim().toLowerCase();
             if (txt.includes("following") || txt.includes("requested") || txt.includes("unfollow")) continue;
             if (aria.includes("following") || aria.includes("requested") || aria.includes("unfollow")) continue;
-            if (txt === "follow" || txt === "follow back" || aria.startsWith("follow ")) {
-                return el;
-            }
+            if (txt === "follow" || txt === "follow back" || aria.startsWith("follow ")) return el;
         }
         return null;
     }
@@ -369,7 +409,6 @@
         if (document.getElementById("tch-ig-hud")) return null;
         const box = document.createElement("div");
         box.id = "tch-ig-hud";
-
         const savedPos = loadJson(IG_HUD_POS_KEY, null);
         const startLeft = savedPos && Number.isFinite(Number(savedPos.left)) ? Number(savedPos.left) : 16;
         const startTop = savedPos && Number.isFinite(Number(savedPos.top))
@@ -385,7 +424,7 @@
         ].join(";");
         box.innerHTML = `
             <div id="tch-ig-hdr" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;cursor:grab;touch-action:none;">
-                <strong style="color:#38bdf8;">IG Worker v1.9.5</strong>
+                <strong style="color:#38bdf8;">IG Worker v1.9.7</strong>
                 <span style="display:flex;gap:4px;">
                     <button id="tch-ig-back" style="background:#1e293b;color:#fff;border:1px solid #475569;border-radius:5px;padding:2px 6px;font-size:10px;">Back</button>
                     <button id="tch-ig-close" style="background:#7f1d1d;color:#fff;border:1px solid #ef4444;border-radius:5px;padding:2px 6px;font-size:10px;">Close</button>
@@ -401,10 +440,8 @@
             if (!drag) return;
             const maxX = Math.max(0, window.innerWidth - box.offsetWidth - 4);
             const maxY = Math.max(0, window.innerHeight - box.offsetHeight - 4);
-            const nl = Math.min(maxX, Math.max(0, ox + (e.clientX - sx)));
-            const nt = Math.min(maxY, Math.max(0, oy + (e.clientY - sy)));
-            box.style.left = `${nl}px`;
-            box.style.top = `${nt}px`;
+            box.style.left = `${Math.min(maxX, Math.max(0, ox + (e.clientX - sx)))}px`;
+            box.style.top = `${Math.min(maxY, Math.max(0, oy + (e.clientY - sy)))}px`;
         };
         const onUp = () => {
             if (!drag) return;
@@ -423,169 +460,109 @@
         });
 
         const msgEl = box.querySelector("#tch-ig-msg");
-        box.querySelector("#tch-ig-back").addEventListener("click", () => {
-            try { if (history.length > 1) history.back(); } catch (_) {}
-        });
-        box.querySelector("#tch-ig-close").addEventListener("click", () => {
-            try { window.close(); } catch (_) {}
-        });
+        box.querySelector("#tch-ig-back").addEventListener("click", () => { try { if (history.length > 1) history.back(); } catch (_) {} });
+        box.querySelector("#tch-ig-close").addEventListener("click", () => closeIgNow());
         return (txt) => { msgEl.textContent = txt; };
     }
 
     async function runInstagramWorker() {
-        const state = loadState();
-        const handoff = loadHandoff();
-        const nonce = handoff && handoff.nonce ? String(handoff.nonce) : "";
-        const freshHandoff = handoff && (Date.now() - Number(handoff.at || 0) < CFG.handoffMaxAgeMs);
-        if (!state.running && !freshHandoff) {
-            initIgHud();
-            return;
-        }
+        if (igBusy) return;
+        igBusy = true;
+        try {
+            const state = loadState();
+            const handoff = loadHandoff();
+            const nonce = handoff && handoff.nonce ? String(handoff.nonce) : "";
+            const freshHandoff = handoff && (Date.now() - Number(handoff.at || 0) < CFG.handoffMaxAgeMs);
+            if (!state.running && !freshHandoff) { initIgHud(); return; }
 
-        const setHud = initIgHud();
-        await sleep(900);
+            const setHud = initIgHud();
+            await sleep(900);
 
-        if (hasIgUnavailableError()) {
-            if (setHud) setHud("Page unavailable -> returning to cancel...");
-            saveHandoff({ nonce, status: "page_unavailable", reason: "page_unavailable", consumed: false, at: Date.now(), url: location.href });
-            pushSharedLog("IG error: page_unavailable -> returning to cancel");
-            await sleep(CFG.igCloseDelayMs);
-            if (!CFG.igAutoClose) return;
-            try { window.close(); } catch (_) {}
-            await sleep(600);
-            try { if (history.length > 1) history.back(); } catch (_) {}
-            return;
-        }
+            if (hasIgUnavailableError()) {
+                if (setHud) setHud("Page unavailable -> returning to cancel...");
+                saveHandoff({ nonce, status: "page_unavailable", reason: "page_unavailable", consumed: false, at: Date.now(), url: location.href });
+                pushSharedLog("IG error: page_unavailable -> returning to cancel");
+                await sleep(CFG.igCloseDelayMs);
+                if (CFG.igAutoClose) closeIgNow();
+                return;
+            }
 
-        const isPostUrl = /instagram\.com\/(p|reel|reels|tv)\//i.test(location.href);
-        if (isPostUrl) {
+            const isPostUrl = /instagram\.com\/(p|reel|reels|tv)\//i.test(location.href);
+            if (isPostUrl) {
+                const t0 = Date.now();
+                let clickedLike = false, liked = false, reason = "no_like_btn";
+                while (Date.now() - t0 < CFG.igLikeWaitMs) {
+                    if (hasIgUnavailableError()) {
+                        saveHandoff({ nonce, status: "page_unavailable", reason: "page_unavailable", consumed: false, at: Date.now(), url: location.href });
+                        pushSharedLog("IG like error: page_unavailable -> returning to cancel");
+                        if (setHud) setHud("Page unavailable -> returning to cancel...");
+                        await sleep(CFG.igCloseDelayMs);
+                        if (CFG.igAutoClose) closeIgNow();
+                        return;
+                    }
+                    const found = findLikeBtn();
+                    if (found.alreadyLiked) { liked = true; reason = clickedLike ? "like_confirmed" : "already_liked"; break; }
+                    if (found.el) {
+                        realClick(found.el);
+                        clickedLike = true; reason = "clicked_like";
+                        if (setHud) setHud("Clicked Like, confirming...");
+                        await sleep(1400);
+                        if (findLikeBtn().alreadyLiked) { liked = true; reason = "like_confirmed"; break; }
+                    } else if (setHud) setHud("Waiting for Like button...");
+                    await sleep(800);
+                }
+                const status = liked ? "liked" : (clickedLike ? "clicked_unconfirmed" : "no_button");
+                saveHandoff({ nonce, status, reason, consumed: false, at: Date.now(), url: location.href });
+                pushSharedLog(`IG like result: ${status} (${reason})`);
+                if (!liked) { if (setHud) setHud(`Not confirmed (${reason}).`); return; }
+                if (setHud) setHud("Like confirmed -> returning...");
+                await sleep(CFG.igCloseDelayMs);
+                if (CFG.igAutoClose) closeIgNow();
+                return;
+            }
+
             const t0 = Date.now();
-            let clickedLike = false;
-            let liked = false;
-            let reason = "no_like_btn";
-
-            while (Date.now() - t0 < CFG.igLikeWaitMs) {
+            let clickedFollow = false, confirmed = false, reason = "no_follow_btn";
+            while (Date.now() - t0 < CFG.igFollowWaitMs) {
                 if (hasIgUnavailableError()) {
                     saveHandoff({ nonce, status: "page_unavailable", reason: "page_unavailable", consumed: false, at: Date.now(), url: location.href });
-                    pushSharedLog("IG like error: page_unavailable -> returning to cancel");
+                    pushSharedLog("IG follow error: page_unavailable -> returning to cancel");
                     if (setHud) setHud("Page unavailable -> returning to cancel...");
                     await sleep(CFG.igCloseDelayMs);
-                    try { window.close(); } catch (_) {}
-                    await sleep(600);
-                    try { if (history.length > 1) history.back(); } catch (_) {}
+                    if (CFG.igAutoClose) closeIgNow();
                     return;
                 }
-
-                const found = findLikeBtn();
-                if (found.alreadyLiked) {
-                    liked = true;
-                    reason = clickedLike ? "like_confirmed" : "already_liked";
+                if (isIgConfirmed()) { confirmed = true; reason = "following"; break; }
+                const bodyTxt = (document.body && document.body.innerText || "").toLowerCase();
+                if (bodyTxt.includes("log in") && bodyTxt.includes("sign up") && !getIgFollowButton()) {
+                    reason = "login_wall";
+                    if (setHud) setHud("Login wall — stay open.");
                     break;
                 }
-                if (found.el) {
-                    realClick(found.el);
-                    clickedLike = true;
-                    reason = "clicked_like";
-                    if (setHud) setHud("Clicked Like, confirming...");
-                    await sleep(1400);
-                    if (findLikeBtn().alreadyLiked) {
-                        liked = true;
-                        reason = "like_confirmed";
-                        break;
+                const btn = getIgFollowButton();
+                if (btn) {
+                    realClick(btn);
+                    clickedFollow = true; reason = "clicked_follow";
+                    if (setHud) setHud("Clicked Follow, confirming...");
+                    const c0 = Date.now();
+                    while (Date.now() - c0 < CFG.igConfirmWaitMs) {
+                        if (isIgConfirmed()) { confirmed = true; reason = "following"; break; }
+                        await sleep(650);
                     }
-                } else {
-                    if (setHud) setHud("Waiting for Like button...");
-                }
-                await sleep(800);
+                    if (confirmed) break;
+                } else if (setHud) setHud("Waiting for upper Follow button...");
+                await sleep(900);
             }
-
-            const status = liked ? "liked" : (clickedLike ? "clicked_unconfirmed" : "no_button");
+            const status = confirmed ? "following" : (clickedFollow ? "clicked_unconfirmed" : "no_button");
             saveHandoff({ nonce, status, reason, consumed: false, at: Date.now(), url: location.href });
-            pushSharedLog(`IG like result: ${status} (${reason})`);
-
-            if (!liked) {
-                if (setHud) setHud(`Not confirmed (${reason}). Stay open / Back manually.`);
-                return;
-            }
-
-            if (setHud) setHud("Like confirmed -> returning...");
+            pushSharedLog(`IG result: ${status} (${reason})`);
+            if (!confirmed) { if (setHud) setHud(`Not confirmed (${reason}).`); return; }
+            if (setHud) setHud("Following confirmed -> returning...");
             await sleep(CFG.igCloseDelayMs);
-            if (!CFG.igAutoClose) return;
-            try { window.close(); } catch (_) {}
-            await sleep(600);
-            try { if (history.length > 1) history.back(); } catch (_) {}
-            return;
+            if (CFG.igAutoClose) closeIgNow();
+        } finally {
+            igBusy = false;
         }
-
-        const t0 = Date.now();
-        let clickedFollow = false;
-        let confirmed = false;
-        let reason = "no_follow_btn";
-
-        while (Date.now() - t0 < CFG.igFollowWaitMs) {
-            if (hasIgUnavailableError()) {
-                saveHandoff({ nonce, status: "page_unavailable", reason: "page_unavailable", consumed: false, at: Date.now(), url: location.href });
-                pushSharedLog("IG follow error: page_unavailable -> returning to cancel");
-                if (setHud) setHud("Page unavailable -> returning to cancel...");
-                await sleep(CFG.igCloseDelayMs);
-                try { window.close(); } catch (_) {}
-                await sleep(600);
-                try { if (history.length > 1) history.back(); } catch (_) {}
-                return;
-            }
-
-            if (isIgConfirmed()) {
-                confirmed = true;
-                reason = "following";
-                break;
-            }
-
-            const bodyTxt = (document.body && document.body.innerText || "").toLowerCase();
-            if (bodyTxt.includes("log in") && bodyTxt.includes("sign up") && !getIgFollowButton()) {
-                reason = "login_wall";
-                if (setHud) setHud("Login wall — stay open.");
-                break;
-            }
-
-            const btn = getIgFollowButton();
-            if (btn) {
-                realClick(btn);
-                clickedFollow = true;
-                reason = "clicked_follow";
-                if (setHud) setHud("Clicked Follow, confirming Following...");
-
-                const c0 = Date.now();
-                while (Date.now() - c0 < CFG.igConfirmWaitMs) {
-                    if (isIgConfirmed()) {
-                        confirmed = true;
-                        reason = "following";
-                        break;
-                    }
-                    await sleep(650);
-                }
-                if (confirmed) break;
-            } else {
-                if (setHud) setHud("Waiting for upper Follow button...");
-            }
-            await sleep(900);
-        }
-
-        const status = confirmed ? "following" : (clickedFollow ? "clicked_unconfirmed" : "no_button");
-        saveHandoff({ nonce, status, reason, consumed: false, at: Date.now(), url: location.href });
-        pushSharedLog(`IG result: ${status} (${reason})`);
-
-        if (!confirmed) {
-            if (setHud) setHud(`Not confirmed (${reason}). Stay open / Back manually.`);
-            return;
-        }
-
-        if (setHud) setHud("Following confirmed -> returning...");
-        await sleep(CFG.igCloseDelayMs);
-        if (!CFG.igAutoClose) return;
-
-        try { window.close(); } catch (_) {}
-        await sleep(600);
-        try { if (history.length > 1) history.back(); } catch (_) {}
     }
 
     function initPrSocialUI() {
@@ -594,79 +571,42 @@
         let menuOpen = false;
         let lastCheckedKey = "";
         let consecutiveRowClicks = 0;
+        let lastStepSignature = "";
+        let sameStepCount = 0;
 
         const style = document.createElement("style");
         style.id = "tch-style";
         style.textContent = `
-            #tch-root {
-                position: fixed; top: 72px; right: 14px; z-index: 2147483647;
-                font-family: system-ui, -apple-system, sans-serif; font-size: 12px;
-            }
+            #tch-root { position: fixed; top: 72px; right: 14px; z-index: 2147483647; font-family: system-ui, -apple-system, sans-serif; font-size: 12px; }
             #tch-mini { display: flex; align-items: center; gap: 6px; touch-action: none; }
-            .tch-fab {
-                border: 1px solid #334155; border-radius: 999px; color: #f8fafc;
-                padding: 8px 12px; font-weight: 700; font-size: 12px; cursor: grab;
-                box-shadow: 0 8px 22px rgba(0,0,0,0.45); touch-action: none;
-            }
+            .tch-fab { border: 1px solid #334155; border-radius: 999px; color: #f8fafc; padding: 8px 12px; font-weight: 700; font-size: 12px; cursor: grab; box-shadow: 0 8px 22px rgba(0,0,0,0.45); touch-action: none; }
             .tch-fab.idle { background: #15803d; border-color: #22c55e; }
             .tch-fab.stop { background: #991b1b; border-color: #ef4444; }
             .tch-fab.gear { background: #1e293b; border-color: #475569; padding: 8px 10px; }
-            .tch-live-pill {
-                background: #0f172a; color: #4ade80; border: 1px solid #22c55e;
-                border-radius: 999px; padding: 6px 10px; font-weight: 800; font-size: 11px;
-                box-shadow: 0 6px 18px rgba(0,0,0,0.45); white-space: nowrap;
-            }
-            #tch-panel {
-                display: none; margin-top: 8px; width: 300px;
-                background: #12161f; color: #eef2f7;
-                border: 1px solid #2b3548; border-radius: 12px;
-                box-shadow: 0 12px 30px rgba(0,0,0,0.55); overflow: hidden;
-            }
+            .tch-live-pill { background: #0f172a; color: #4ade80; border: 1px solid #22c55e; border-radius: 999px; padding: 6px 10px; font-weight: 800; font-size: 11px; box-shadow: 0 6px 18px rgba(0,0,0,0.45); white-space: nowrap; }
+            #tch-panel { display: none; margin-top: 8px; width: 300px; background: #12161f; color: #eef2f7; border: 1px solid #2b3548; border-radius: 12px; box-shadow: 0 12px 30px rgba(0,0,0,0.55); overflow: hidden; }
             #tch-panel.open { display: block; }
-            #tch-hdr {
-                display: flex; align-items: center; justify-content: space-between;
-                padding: 9px 12px; background: #1b2230; user-select: none;
-                border-bottom: 1px solid #2b3548; touch-action: none; cursor: grab;
-            }
+            #tch-hdr { display: flex; align-items: center; justify-content: space-between; padding: 9px 12px; background: #1b2230; user-select: none; border-bottom: 1px solid #2b3548; touch-action: none; cursor: grab; }
             #tch-counters { display: flex; gap: 5px; align-items: center; }
-            .tch-pill {
-                background: #166534; color: #dcfce7; padding: 2px 7px;
-                border-radius: 999px; font-weight: 700; font-size: 11px;
-            }
+            .tch-pill { background: #166534; color: #dcfce7; padding: 2px 7px; border-radius: 999px; font-weight: 700; font-size: 11px; }
             .tch-pill.streak { background: #1e3a8a; color: #dbeafe; }
             #tch-body { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
             .tch-row { display: flex; gap: 5px; flex-wrap: wrap; }
-            .tch-btn {
-                flex: 1; border: 1px solid #334155; background: #1e293b; color: #f8fafc;
-                padding: 6px 7px; border-radius: 8px; font-weight: 600; font-size: 11px; cursor: pointer;
-            }
+            .tch-btn { flex: 1; border: 1px solid #334155; background: #1e293b; color: #f8fafc; padding: 6px 7px; border-radius: 8px; font-weight: 600; font-size: 11px; cursor: pointer; }
             .tch-btn.primary { background: #15803d; border-color: #22c55e; }
             .tch-btn.stop { background: #991b1b; border-color: #ef4444; }
             .tch-btn.active { background: #1d4ed8; border-color: #60a5fa; }
             #tch-status { font-size: 11px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-            .tch-drawer {
-                display: none; border-top: 1px solid #2b3548; background: #0b0e14;
-                padding: 8px 10px; max-height: 230px; overflow: auto;
-            }
+            .tch-drawer { display: none; border-top: 1px solid #2b3548; background: #0b0e14; padding: 8px 10px; max-height: 230px; overflow: auto; }
             .tch-drawer.open { display: block; }
             .tch-mono { font-family: ui-monospace, Menlo, monospace; font-size: 11px; white-space: pre-wrap; word-break: break-word; }
-            .tch-input {
-                width: 68px; background: #111827; color: #f8fafc; border: 1px solid #334155;
-                border-radius: 6px; padding: 4px 6px; font-size: 11px;
-            }
+            .tch-input { width: 68px; background: #111827; color: #f8fafc; border: 1px solid #334155; border-radius: 6px; padding: 4px 6px; font-size: 11px; }
             .tch-hover-outline { outline: 2px solid #38bdf8 !important; outline-offset: 1px !important; cursor: crosshair !important; }
             html.tch-pip #tch-panel.open { display: none !important; }
-            html.tch-pip #tch-root {
-                top: 6px !important; right: 6px !important; left: auto !important;
-                transform: scale(0.82); transform-origin: top right;
-            }
-            html.tch-pip #tch-ig-hud {
-                max-width: 170px !important; font-size: 9px !important; padding: 5px 6px !important;
-            }
+            html.tch-pip #tch-root { top: 6px !important; right: 6px !important; left: auto !important; transform: scale(0.82); transform-origin: top right; }
+            html.tch-pip #tch-ig-hud { max-width: 170px !important; font-size: 9px !important; padding: 5px 6px !important; }
         `;
-        if (!document.getElementById("tch-style")) {
-            document.documentElement.appendChild(style);
-        }
+        if (!document.getElementById("tch-style")) document.documentElement.appendChild(style);
 
         const root = document.createElement("div");
         root.id = "tch-root";
@@ -724,8 +664,7 @@
         document.documentElement.appendChild(root);
 
         const $ = (s) => root.querySelector(s);
-        const panel = $("#tch-panel");
-        const liveEl = $("#tch-live");
+        const panel = $("#tch-panel"), liveEl = $("#tch-live");
         const fabRun = $("#tch-fab-run"), fabMenu = $("#tch-fab-menu");
         const toggleBtn = $("#tch-toggle"), infoBtn = $("#tch-info"), logBtn = $("#tch-log-btn"), brkBtn = $("#tch-brk-btn");
         const statusEl = $("#tch-status"), countEl = $("#tch-count"), streakEl = $("#tch-streak");
@@ -740,19 +679,13 @@
             toggleBtn.classList.toggle("stop", running);
             toggleBtn.classList.toggle("primary", !running);
         }
-
-        function setMenuOpen(open) {
-            menuOpen = open;
-            panel.classList.toggle("open", menuOpen);
-        }
-
+        function setMenuOpen(open) { menuOpen = open; panel.classList.toggle("open", menuOpen); }
         function updateCounterUI() {
             const cap = breakAfterSuccess > 0 ? breakAfterSuccess : "∞";
             liveEl.textContent = `OK: ${successCount} · S: ${streakCount}/${cap}`;
             countEl.textContent = `OK: ${successCount}`;
             streakEl.textContent = `S: ${streakCount}/${cap}`;
         }
-
         function syncFromStorage() {
             const st = loadState();
             if (Array.isArray(st.logs)) {
@@ -764,7 +697,6 @@
             if (Number.isFinite(Number(st.streakCount))) streakCount = Number(st.streakCount);
             updateCounterUI();
         }
-
         function nowTime() { return new Date().toTimeString().slice(0, 8); }
         function addLog(msg) {
             const line = `[${nowTime()}] ${msg}`;
@@ -783,10 +715,8 @@
 
         async function waitWhileHidden(labelPrefix = "") {
             if (!document.hidden) return;
-            addLog(`${labelPrefix}Backgrounded -> waiting for visible window...`);
-            while (running && document.hidden) {
-                await sleep(1200);
-            }
+            addLog(`${labelPrefix}Backgrounded -> waiting...`);
+            while (running && document.hidden) await sleep(1200);
             if (running) addLog(`${labelPrefix}Visible -> resuming`);
         }
 
@@ -824,7 +754,6 @@
                 document.addEventListener("pointerup", onUp, true);
             });
         }
-
         attachDrag(fabRun, () => toggleRun());
         attachDrag(fabMenu, () => setMenuOpen(!menuOpen));
         attachDrag($("#tch-hdr"), null);
@@ -836,47 +765,26 @@
             hoveredEl = e.target;
             hoveredEl.classList.add("tch-hover-outline");
         }, true);
-
         document.addEventListener("click", (e) => {
             if (!infoMode || root.contains(e.target)) return;
             e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
             const el = e.target;
             const r = el.getBoundingClientRect();
-            lastInfo = {
-                tag: el.tagName.toLowerCase(),
-                text: (el.innerText || el.textContent || "").trim().slice(0, 120),
-                href: el.getAttribute("href") || "",
-                rect: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) }
-            };
+            lastInfo = { tag: el.tagName.toLowerCase(), text: (el.innerText || el.textContent || "").trim().slice(0, 120), href: el.getAttribute("href") || "", rect: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) } };
             infoBox.textContent = JSON.stringify(lastInfo, null, 2);
             infoDrawer.classList.add("open");
-            addLog(`Info: <${lastInfo.tag}> "${lastInfo.text || lastInfo.href}"`);
         }, true);
 
-        infoBtn.addEventListener("click", () => {
-            infoMode = !infoMode;
-            infoBtn.classList.toggle("active", infoMode);
-            infoDrawer.classList.toggle("open", infoMode);
-            if (!infoMode && hoveredEl) { hoveredEl.classList.remove("tch-hover-outline"); hoveredEl = null; }
-            addLog(infoMode ? "Info mode ON" : "Info mode OFF");
-        });
+        infoBtn.addEventListener("click", () => { infoMode = !infoMode; infoBtn.classList.toggle("active", infoMode); infoDrawer.classList.toggle("open", infoMode); });
         logBtn.addEventListener("click", () => { syncFromStorage(); logDrawer.classList.toggle("open"); });
         brkBtn.addEventListener("click", () => brkDrawer.classList.toggle("open"));
-
         $("#tch-brk-save").addEventListener("click", () => {
             breakAfterSuccess = Math.max(0, Number($("#tch-brk-n").value || 0));
             breakMinutes = Math.max(0, Number($("#tch-brk-m").value || 0));
-            updateCounterUI();
-            persistNow();
+            updateCounterUI(); persistNow();
             addLog(`Break rule: every ${breakAfterSuccess || "OFF"} OK -> ${breakMinutes}m`);
         });
-        $("#tch-brk-reset").addEventListener("click", () => {
-            streakCount = 0;
-            updateCounterUI();
-            persistNow();
-            addLog("Streak S reset to 0");
-        });
-
+        $("#tch-brk-reset").addEventListener("click", () => { streakCount = 0; updateCounterUI(); persistNow(); addLog("Streak S reset to 0"); });
         $("#tch-copy-info").addEventListener("click", () => lastInfo && copyText(JSON.stringify(lastInfo, null, 2), "Info"));
         $("#tch-clear-info").addEventListener("click", () => { lastInfo = null; infoBox.textContent = "Cleared."; });
         $("#tch-copy-log").addEventListener("click", () => copyText(logs.join("\n"), "Log"));
@@ -884,15 +792,15 @@
 
         function findStartButton() {
             const btns = Array.from(document.querySelectorAll("button,[role='button']")).filter((el) => isVisible(el, root) && !isDisabled(el));
-            return btns.find((el) => (el.innerText || "").trim().toLowerCase().startsWith("start")) || null;
+            return btns.find((el) => {
+                const t = (el.innerText || "").trim().toLowerCase();
+                return t === "start" || t.startsWith("start ");
+            }) || null;
         }
 
         function findIgLink() {
-            const anchor = Array.from(document.querySelectorAll("a[href]")).find(
-                (a) => isVisible(a, root) && (a.href.toLowerCase().includes(CFG.linkHost) || (a.innerText || "").toLowerCase().includes(CFG.linkHost))
-            );
+            const anchor = Array.from(document.querySelectorAll("a[href]")).find((a) => isVisible(a, root) && a.href.toLowerCase().includes(CFG.linkHost));
             if (anchor) return anchor;
-
             const hostEl = Array.from(document.querySelectorAll("div,span,p,a,button")).find((el) => {
                 if (!isVisible(el, root)) return false;
                 const txt = (el.innerText || el.textContent || "").trim().toLowerCase();
@@ -901,8 +809,7 @@
             if (hostEl) {
                 const row = hostEl.closest("div,section,article") || hostEl.parentElement;
                 if (row) {
-                    const actionBtn = Array.from(row.querySelectorAll("button,a,[role='button']"))
-                        .find((el) => isVisible(el, root) && !isDisabled(el) && el.getBoundingClientRect().width <= 80);
+                    const actionBtn = Array.from(row.querySelectorAll("button,a,[role='button']")).find((el) => isVisible(el, root) && !isDisabled(el) && el.getBoundingClientRect().width <= 80);
                     if (actionBtn) return actionBtn;
                 }
                 return hostEl;
@@ -911,9 +818,7 @@
         }
 
         function extractTargetUrlFromPage() {
-            const anchor = Array.from(document.querySelectorAll("a[href]")).find(
-                (a) => isVisible(a, root) && a.href.toLowerCase().includes("instagram.com/")
-            );
+            const anchor = Array.from(document.querySelectorAll("a[href]")).find((a) => isVisible(a, root) && a.href.toLowerCase().includes("instagram.com/"));
             if (anchor) return anchor.href;
             const els = Array.from(document.querySelectorAll("div,span,p,a"));
             for (const el of els) {
@@ -925,57 +830,73 @@
             return lastOpenedUrl || "";
         }
 
-        async function openIgTarget(igLink, nonce, labelPrefix = "") {
-            const targetUrl = extractTargetUrlFromPage() || (igLink && igLink.href) || "";
-            saveHandoff({ nonce, status: "pending", consumed: false, at: Date.now(), url: targetUrl });
-
-            if (igLink) {
-                clickElementAtCenter(igLink);
-                await sleep(1200);
+        async function waitForScreenChange(beforeFp, timeoutMs = CFG.verifyTimeoutMs) {
+            const t0 = Date.now();
+            while (running && Date.now() - t0 < timeoutMs) {
+                if (getScreenFingerprint(root) !== beforeFp) return true;
+                await sleep(250);
             }
-            const afterUrl = extractTargetUrlFromPage() || targetUrl;
-            if (!lastOpenedUrl && afterUrl && window.AndroidBridge && typeof window.AndroidBridge.openIg === "function") {
-                try {
-                    window.AndroidBridge.openIg(afterUrl);
-                    lastOpenedUrl = afterUrl;
-                    addLog(`${labelPrefix}Fallback openIg: ${afterUrl}`);
-                    return afterUrl;
-                } catch (_) {}
-            }
-            addLog(`${labelPrefix}Opened IG: ${afterUrl || "link"}`);
-            return afterUrl;
+            return false;
         }
 
-        async function clickAction(label, timeoutMs = 4000, customFinder = null, gapMs = CFG.actionGapMs) {
+        async function clickVerified(label, timeoutMs = 4000, customFinder = null, gapMs = CFG.actionGapMs, requireChange = true) {
             const t0 = Date.now();
             while (running && Date.now() - t0 < timeoutMs) {
                 const el = customFinder ? customFinder() : findTextEl(label, false, root);
                 if (el && !isDisabled(el)) {
-                    clickElementAtCenter(el);
-                    addLog(`Click: ${label}`);
-                    if (gapMs > 0) await sleep(gapMs);
-                    return true;
+                    const beforeFp = getScreenFingerprint(root);
+                    const fired = clickElementAtCenter(el);
+                    if (!fired) { await sleep(350); continue; }
+                    const changed = requireChange ? await waitForScreenChange(beforeFp, CFG.verifyTimeoutMs) : true;
+                    if (changed || !requireChange) {
+                        markProgress();
+                        addLog(`Click OK: ${label}`);
+                        if (gapMs > 0) await sleep(gapMs);
+                        return true;
+                    }
+                    addLog(`Retry click (no UI change): ${label}`);
                 }
                 await sleep(450);
+            }
+            addLog(`Miss click: ${label}`);
+            return false;
+        }
+
+        async function recordStuckStep(stepName) {
+            const sig = `${stepName}|${getScreenFingerprint(root).slice(0, 140)}`;
+            if (sig === lastStepSignature) {
+                sameStepCount += 1;
+            } else {
+                lastStepSignature = sig;
+                sameStepCount = 1;
+            }
+            if (sameStepCount >= CFG.maxStuckSameStep) {
+                sameStepCount = 0;
+                lastStepSignature = "";
+                addLog(`STUCK at ${stepName} -> auto recover`);
+                if (findTextEl(CFG.cancelTaskText, false, root)) {
+                    await cancelCurrentTaskAndMoveNext("Rec: ");
+                    return true;
+                }
+                const moved = await clickVerified(CFG.nextText, 3000, null, 600, true);
+                if (!moved) {
+                    await handleNoTasksRefresh();
+                }
+                return true;
             }
             return false;
         }
 
         async function cancelCurrentTaskAndMoveNext(labelPrefix = "") {
-            addLog(`${labelPrefix}Error page -> Cancel task`);
-            const canceled = await clickAction("Cancel task", 4500, () => findTextEl(CFG.cancelTaskText, false, root), 900);
+            addLog(`${labelPrefix}Error -> Cancel task`);
+            const canceled = await clickVerified("Cancel task", 4500, () => findTextEl(CFG.cancelTaskText, false, root), 700, true);
             if (canceled) {
-                const confirmed = await clickAction("Yes, cancel it", 4500, () => findTextEl(CFG.confirmCancelText, false, root), 900);
-                if (confirmed) {
-                    addLog(`${labelPrefix}Task canceled -> Next / Start`);
-                }
+                await clickVerified("Yes, cancel it", 4500, () => findTextEl(CFG.confirmCancelText, false, root), 700, true);
             }
             saveActiveTask({ url: "", count: 0, at: 0 });
-            await sleep(800);
-            const movedNext = await clickAction(CFG.nextText, 3500, null, 500);
-            if (!movedNext) {
-                await clickAction(CFG.startText, 3500, findStartButton, 500);
-            }
+            const moved = await clickVerified(CFG.nextText, 4000, null, 500, true);
+            if (!moved) await handleNoTasksRefresh();
+            markProgress();
         }
 
         async function clickCheckButton(timeoutMs) {
@@ -984,10 +905,8 @@
                 const el = findCheckButton(root);
                 if (el) {
                     const label = (el.innerText || el.textContent || "Check").trim();
-                    clickElementAtCenter(el);
-                    addLog(`Click: ${label}`);
-                    await sleep(1000);
-                    return true;
+                    const ok = await clickVerified(label, 2500, () => findCheckButton(root), 900, true);
+                    if (ok) return true;
                 }
                 await sleep(500);
             }
@@ -1002,23 +921,45 @@
             await sleep(CFG.beforeCheckDelayMs);
             const checked = await clickCheckButton(CFG.checkWaitMs);
             if (!checked) {
-                addLog(`${labelPrefix}HOLD: Check button not clickable`);
-                await sleep(4500);
+                addLog(`${labelPrefix}HOLD: Check not verified`);
+                await sleep(3000);
                 return false;
             }
-
             await sleep(CFG.beforeNextDelayMs);
-            const movedNext = await clickAction(CFG.nextText, 6000, null, 400);
-
+            const movedNext = await clickVerified(CFG.nextText, 6000, null, 500, true);
             lastCheckedKey = dedupKey;
             successCount += 1;
             streakCount += 1;
             consecutiveRowClicks = 0;
+            sameStepCount = 0;
             saveActiveTask({ url: "", count: 0, at: 0 });
             updateCounterUI();
             persistNow();
+            markProgress();
             addLog(`${labelPrefix}OK #${successCount} (S:${streakCount})${movedNext ? " -> Next" : ""}`);
             return true;
+        }
+
+        async function openIgTarget(igLink, nonce, labelPrefix = "") {
+            const targetUrl = extractTargetUrlFromPage() || (igLink && igLink.href) || "";
+            saveHandoff({ nonce, status: "pending", consumed: false, at: Date.now(), url: targetUrl });
+            if (igLink) {
+                const beforeFp = getScreenFingerprint(root);
+                clickElementAtCenter(igLink);
+                await waitForScreenChange(beforeFp, 2200);
+                await sleep(900);
+            }
+            const afterUrl = extractTargetUrlFromPage() || targetUrl;
+            if (!lastOpenedUrl && afterUrl && window.AndroidBridge && typeof window.AndroidBridge.openIg === "function") {
+                try {
+                    window.AndroidBridge.openIg(afterUrl);
+                    lastOpenedUrl = afterUrl;
+                    addLog(`${labelPrefix}Fallback openIg: ${afterUrl}`);
+                    return afterUrl;
+                } catch (_) {}
+            }
+            addLog(`${labelPrefix}Opened IG: ${afterUrl || "link"}`);
+            return afterUrl;
         }
 
         async function waitForIgReturnAndConfirm(nonce, targetUrl, labelPrefix = "") {
@@ -1027,18 +968,10 @@
             const normTarget = normalizeUrl(targetUrl);
 
             while (running && Date.now() - retStart < CFG.followPollMs) {
-                if (document.hidden) {
-                    await sleep(1000);
-                    continue;
-                }
+                if (document.hidden) { await sleep(1000); continue; }
                 const h = loadHandoff();
-                const normH = h && h.url ? normalizeUrl(h.url) : "";
-                const matched = h && !h.consumed && h.status && h.status !== "pending" &&
-                    (h.nonce === nonce || (normTarget && normH && normH === normTarget));
-                if (matched) {
-                    handoffResult = h;
-                    break;
-                }
+                const matched = h && !h.consumed && h.status && h.status !== "pending" && h.nonce === nonce;
+                if (matched) { handoffResult = h; break; }
                 await sleep(900);
             }
 
@@ -1049,79 +982,74 @@
             const reason = handoffResult && handoffResult.reason ? ` (${handoffResult.reason})` : "";
             addLog(`${labelPrefix}IG handoff: ${status}${reason}`);
 
-            if (handoffResult) {
-                saveHandoff({ ...handoffResult, consumed: true });
-            }
+            if (handoffResult) saveHandoff({ ...handoffResult, consumed: true });
 
             if (status === "page_unavailable") {
                 await cancelCurrentTaskAndMoveNext(labelPrefix);
                 return false;
             }
-
             if (status !== "following" && status !== "liked") {
-                addLog(`${labelPrefix}Skip unconfirmed (${status}) -> Next task`);
+                addLog(`${labelPrefix}Unconfirmed (${status}) -> Next`);
                 saveActiveTask({ url: "", count: 0, at: 0 });
-                await clickAction(CFG.nextText, 4500, null, 500);
+                await clickVerified(CFG.nextText, 4500, null, 500, true);
                 return false;
             }
 
             const dedupKey = `${nonce}|${normTarget}`;
             if (lastCheckedKey === dedupKey) {
-                addLog(`${labelPrefix}Already checked -> Next task`);
-                await clickAction(CFG.nextText, 5000, null, 400);
+                addLog(`${labelPrefix}Already checked -> Next`);
+                await clickVerified(CFG.nextText, 5000, null, 500, true);
                 return false;
             }
-
             return finishCheckAndNext(dedupKey, labelPrefix);
         }
 
         async function maybeTakeBreak() {
-            if (!running || breakAfterSuccess <= 0 || breakMinutes <= 0) return;
-            if (streakCount < breakAfterSuccess) return;
-
-            const totalMs = Math.round(breakMinutes * 60 * 1000);
-            const endAt = Date.now() + totalMs;
-            addLog(`Break ${breakMinutes}m after ${streakCount} OK tasks...`);
+            if (!running || breakAfterSuccess <= 0 || breakMinutes <= 0 || streakCount < breakAfterSuccess) return;
+            const endAt = Date.now() + Math.round(breakMinutes * 60 * 1000);
+            addLog(`Break ${breakMinutes}m after ${streakCount} OK...`);
             while (running && Date.now() < endAt) {
+                markProgress();
                 const remSec = Math.ceil((endAt - Date.now()) / 1000);
                 statusEl.textContent = `Break left: ${Math.floor(remSec / 60)}m ${remSec % 60}s`;
                 await sleep(5000);
             }
-            streakCount = 0;
-            updateCounterUI();
-            persistNow();
-            if (running) addLog("Break over -> resuming cycle");
+            streakCount = 0; updateCounterUI(); persistNow();
+            if (running) addLog("Break over -> resuming");
         }
 
         async function handleRateLimitBreak() {
             const waitMs = getRateLimitWaitMs(root);
             if (!waitMs) return false;
-
             const endAt = Date.now() + waitMs;
-            const totalMin = Math.ceil(waitMs / 60000);
-            addLog(`Hourly limit break ~${totalMin}m -> waiting...`);
+            addLog(`Hourly limit ~${Math.ceil(waitMs / 60000)}m -> waiting...`);
             while (running && Date.now() < endAt) {
-                const nextWaitMs = getRateLimitWaitMs(root);
+                markProgress();
                 const remSec = Math.ceil((endAt - Date.now()) / 1000);
                 statusEl.textContent = `Limit wait: ${Math.floor(remSec / 60)}m ${remSec % 60}s`;
-                if (!nextWaitMs && remSec <= 15) break;
+                if (!getRateLimitWaitMs(root) && remSec <= 15) break;
                 await sleep(5000);
             }
-            if (running) {
-                addLog("Limit wait over -> resuming tasks");
-                await handleNoTasksRefresh();
-            }
+            if (running) { addLog("Limit wait over -> refresh"); await handleNoTasksRefresh(); }
             return true;
         }
 
         async function handleNoConnection() {
             if (!hasPageText(CFG.noConnectionText, root)) return false;
             addLog("No connection -> Try again");
-            const retried = await clickAction("Try again", 3500, () => findTextEl(CFG.tryAgainText, false, root), CFG.tryAgainWaitMs);
-            if (!retried) {
-                await handleNoTasksRefresh();
-                await sleep(CFG.retryCooldownMs);
-            }
+            const retried = await clickVerified("Try again", 3500, () => findTextEl(CFG.tryAgainText, false, root), CFG.tryAgainWaitMs, true);
+            if (!retried) { await handleNoTasksRefresh(); await sleep(CFG.retryCooldownMs); }
+            return true;
+        }
+
+        async function handleNoTasksRefresh() {
+            if (!hasPageText(CFG.noTasksText, root)) return false;
+            addLog("No tasks -> Tasks refresh");
+            const clicked = await clickVerified("Tasks", 3500, () => {
+                const els = Array.from(document.querySelectorAll("a,button,[role='button']"));
+                return els.find((el) => isVisible(el, root) && (el.innerText || "").trim().toLowerCase() === CFG.tasksNavText) || null;
+            }, 2200, true);
+            if (!clicked) await sleep(CFG.retryCooldownMs);
             return true;
         }
 
@@ -1131,21 +1059,18 @@
             if (!hasModal && !hasCard) return false;
 
             lastOpenedUrl = "";
-            addLog("In-progress task -> Continue");
-            await clickAction("Continue", 3500, () => findAnyLabel(CFG.continueLabels, false, root));
+            await clickVerified("Continue", 3500, () => findAnyLabel(CFG.continueLabels, false, root), 800, true);
 
             let igLink = null;
             const scanStart = Date.now();
             while (running && Date.now() - scanStart < 7000) {
-                if (await handleRateLimitBreak()) return true;
-                if (await handleNoConnection()) return true;
+                if (await handleRateLimitBreak() || await handleNoConnection()) return true;
                 if (findCheckButton(root)) {
                     const h = loadHandoff();
                     const active = loadActiveTask();
                     const normH = h && h.url ? normalizeUrl(h.url) : "";
                     const normA = active && active.url ? normalizeUrl(active.url) : "";
                     if (h && !h.consumed && (h.status === "following" || h.status === "liked") && (!normA || !normH || normA === normH)) {
-                        addLog("Rec: already completed (after reload) -> Check first");
                         saveHandoff({ ...h, consumed: true });
                         await finishCheckAndNext(`reload|${normH || normA}`, "Rec: ");
                         return true;
@@ -1164,8 +1089,7 @@
 
             const targetUrl = extractTargetUrlFromPage() || (igLink && igLink.href) || "";
             if (!targetUrl && !igLink) {
-                addLog("Rec: no IG link -> Next task");
-                await clickAction(CFG.nextText, 4000, null, 500);
+                await clickVerified(CFG.nextText, 4000, null, 500, true);
                 return true;
             }
 
@@ -1176,9 +1100,9 @@
             saveActiveTask({ url: targetUrl, count: retryCount, at: Date.now() });
 
             if (retryCount > CFG.maxSameUrlRetries) {
-                addLog(`Rec: same URL loop (${retryCount}) -> Next task`);
+                addLog(`Rec: same URL loop -> Next`);
                 saveActiveTask({ url: "", count: 0, at: 0 });
-                await clickAction(CFG.nextText, 4500, null, 500);
+                await clickVerified(CFG.nextText, 4500, null, 500, true);
                 return true;
             }
 
@@ -1188,93 +1112,83 @@
             return true;
         }
 
-        async function handleNoTasksRefresh() {
-            if (!hasPageText(CFG.noTasksText, root)) return false;
-            addLog("No tasks -> clicking Tasks to refresh");
-            const clicked = await clickAction("Tasks", 3500, () => {
-                const els = Array.from(document.querySelectorAll("a,button,[role='button']"));
-                return els.find((el) => isVisible(el, root) && (el.innerText || "").trim().toLowerCase() === CFG.tasksNavText) || null;
-            }, 2500);
-            if (!clicked) await sleep(CFG.retryCooldownMs);
-            return true;
-        }
-
         async function runCycle() {
             if (!running) return;
             await waitWhileHidden("");
             if (!running) return;
+
+            if (Date.now() - lastProgressAt > CFG.watchdogMs) {
+                markProgress();
+                addLog("WATCHDOG 90s -> hard recover");
+                if (findTextEl(CFG.cancelTaskText, false, root)) {
+                    await cancelCurrentTaskAndMoveNext("WD: ");
+                    return;
+                }
+                const moved = await clickVerified(CFG.nextText, 3000, null, 600, true);
+                if (!moved) location.reload();
+                return;
+            }
+
             lastOpenedUrl = "";
 
-            if (await handleRateLimitBreak()) return;
-            if (await handleNoConnection()) return;
-            if (await handleNoTasksRefresh()) return;
-            if (await handleInProgressCardOrModal()) return;
+            if (await handleRateLimitBreak() || await handleNoConnection() || await handleNoTasksRefresh() || await handleInProgressCardOrModal()) return;
+
+            if (hasPageText(CFG.takenText, root)) {
+                addLog("Taken banner -> Next task (verified)");
+                const moved = await clickVerified(CFG.nextText, 5000, null, CFG.takenNextDelayMs, true);
+                if (!moved) await recordStuckStep("TAKEN_NEXT");
+                return;
+            }
 
             let startBtn = findStartButton();
             if (!startBtn) {
                 if (isBottomSheetOpen(root) && !findListRowButton(root)) {
+                    await recordStuckStep("SHEET_WAIT");
                     await sleep(1200);
                     return;
                 }
                 if (consecutiveRowClicks >= CFG.maxRowClicksWithoutStart) {
                     consecutiveRowClicks = 0;
-                    addLog("Row loop guard -> Tasks refresh");
                     await handleNoTasksRefresh();
-                    await sleep(CFG.retryCooldownMs);
                     return;
                 }
-                const openedSheet = await clickAction("Task row", 3500, () => findListRowButton(root));
+                const openedSheet = await clickVerified("Task row", 3500, () => findListRowButton(root), 600, true);
                 if (!openedSheet) {
-                    if (await handleRateLimitBreak()) return;
-                    if (await handleNoConnection()) return;
-                    if (await handleNoTasksRefresh()) return;
-                    addLog(`Row not found -> wait ${CFG.retryCooldownMs}ms`);
+                    await recordStuckStep("ROW_NOT_FOUND");
                     await sleep(CFG.retryCooldownMs);
                     return;
                 }
                 consecutiveRowClicks += 1;
                 const tSheet = Date.now();
                 while (running && Date.now() - tSheet < CFG.sheetWaitMs) {
-                    if (await handleRateLimitBreak()) return;
-                    if (await handleNoConnection()) return;
-                    if (await handleInProgressCardOrModal()) return;
+                    if (await handleRateLimitBreak() || await handleNoConnection() || await handleInProgressCardOrModal()) return;
                     startBtn = findStartButton();
                     if (startBtn) break;
                     await sleep(450);
                 }
             }
-            if (!running || !startBtn) return;
+            if (!running || !startBtn) { await recordStuckStep("NO_START"); return; }
 
             consecutiveRowClicks = 0;
             const nonce = makeNonce();
             saveHandoff({ nonce, status: "pending", consumed: false, at: Date.now() });
-            clickElementAtCenter(startBtn);
-            addLog("Click: Start");
-            await sleep(CFG.actionGapMs);
+            const started = await clickVerified("Start", 3500, findStartButton, CFG.actionGapMs, true);
+            if (!started) { await recordStuckStep("START_CLICK"); return; }
 
-            let igLink = null;
-            let taken = false;
-            let tryAgainCount = 0;
+            let igLink = null, taken = false, tryAgainCount = 0;
             const scanStart = Date.now();
-
             while (running && Date.now() - scanStart < CFG.linkWaitMs) {
-                if (await handleRateLimitBreak()) return;
-                if (await handleNoConnection()) return;
-                if (await handleInProgressCardOrModal()) return;
+                if (await handleRateLimitBreak() || await handleNoConnection() || await handleInProgressCardOrModal()) return;
                 if (findTextEl(CFG.takenText, false, root)) { taken = true; break; }
 
                 const retryBtn = findTextEl(CFG.tryAgainText, false, root);
                 if (retryBtn && tryAgainCount < CFG.maxTryAgainPerCycle) {
                     tryAgainCount += 1;
-                    clickElementAtCenter(retryBtn);
-                    addLog(`Click: Try again (#${tryAgainCount})`);
-                    await sleep(CFG.tryAgainWaitMs);
+                    await clickVerified(`Try again #${tryAgainCount}`, 3000, () => findTextEl(CFG.tryAgainText, false, root), CFG.tryAgainWaitMs, true);
                     const reStart = findStartButton();
                     if (reStart) {
                         saveHandoff({ nonce, status: "pending", consumed: false, at: Date.now() });
-                        clickElementAtCenter(reStart);
-                        addLog("Click: Start (after Try again)");
-                        await sleep(CFG.actionGapMs);
+                        await clickVerified("Start (after Try again)", 3000, findStartButton, CFG.actionGapMs, true);
                     }
                     continue;
                 }
@@ -1286,30 +1200,27 @@
             if (!running) return;
 
             if (taken) {
-                addLog("All places are taken -> Next task -> Start");
-                await clickAction(CFG.nextText, 5000, null, 400);
-                await sleep(CFG.takenNextDelayMs);
-                await clickAction(CFG.startText, 5000, findStartButton);
+                addLog("All places are taken -> Next task");
+                const moved = await clickVerified(CFG.nextText, 5000, null, CFG.takenNextDelayMs, true);
+                if (!moved) await recordStuckStep("TAKEN_AFTER_START");
                 return;
             }
 
             const targetUrl = extractTargetUrlFromPage() || (igLink && igLink.href) || "";
             if (!targetUrl && !igLink) {
-                addLog("No IG link -> Next task");
-                await clickAction(CFG.nextText, 4000, null, 400);
+                await clickVerified(CFG.nextText, 4000, null, 500, true);
                 return;
             }
 
             saveActiveTask({ url: targetUrl, count: 1, at: Date.now() });
             const openedUrl = await openIgTarget(igLink, nonce, "");
-
             const ok = await waitForIgReturnAndConfirm(nonce, openedUrl || targetUrl, "");
             if (!ok || !running) return;
 
             await maybeTakeBreak();
             if (!running) return;
 
-            addLog(`Waiting ${CFG.afterCycleWaitMs / 1000}s -> Start again...`);
+            addLog(`Waiting ${CFG.afterCycleWaitMs / 1000}s...`);
             await sleep(CFG.afterCycleWaitMs);
         }
 
@@ -1319,54 +1230,37 @@
             loopActive = true;
             try {
                 while (running) {
-                    try {
-                        await runCycle();
-                    } catch (e) {
-                        if (running) addLog(`ERR: ${e && e.message ? e.message : e}`);
-                        await sleep(CFG.retryCooldownMs);
-                    }
+                    try { await runCycle(); }
+                    catch (e) { if (running) addLog(`ERR: ${e && e.message ? e.message : e}`); await sleep(CFG.retryCooldownMs); }
                 }
-            } finally {
-                loopActive = false;
-            }
+            } finally { loopActive = false; }
         }
 
         function toggleRun() {
             running = !running;
-            persistNow();
-            syncRunButtons();
+            persistNow(); syncRunButtons();
             if (running) {
                 if (infoMode) { infoMode = false; infoBtn.classList.remove("active"); }
                 setMenuOpen(false);
+                sameStepCount = 0; lastStepSignature = "";
+                markProgress();
                 addLog("Cycle started");
                 runner();
-            } else {
-                addLog("Cycle stopped");
-            }
+            } else addLog("Cycle stopped");
         }
 
         toggleBtn.addEventListener("click", toggleRun);
-
-        addLog("Ready (v1.9.5 Like + Check my like + Cancel task on error).");
-        if (running) {
-            addLog("Resuming cycle...");
-            runner();
-        }
+        addLog("Ready (v1.9.7-fix nonce + lock + watchdog).");
+        if (running) { addLog("Resuming cycle..."); runner(); }
     }
 
     function boot() {
-        if (isInstagram) {
-            runInstagramWorker();
-        } else if (isPrSocial) {
-            initPrSocialUI();
-        }
+        if (isInstagram) runInstagramWorker();
+        else if (isPrSocial) initPrSocialUI();
     }
 
-    if (document.readyState === "loading") {
-        document.addEventListener("DOMContentLoaded", boot, { once: true });
-    } else {
-        boot();
-    }
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot, { once: true });
+    else boot();
 
     setInterval(() => {
         if (isPrSocial && !document.getElementById("tch-root")) initPrSocialUI();

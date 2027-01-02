@@ -1,4 +1,4 @@
-package com.prsocialv4.webview
+package com.prsocial.webview
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import com.prsocial.webview.MainActivity
 
 class WorkerForegroundService : Service() {
 
@@ -55,7 +56,6 @@ class WorkerForegroundService : Service() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
         start(applicationContext)
-        FloatingBallService.startIfPermitted(applicationContext)
     }
 
     override fun onDestroy() {
@@ -96,7 +96,7 @@ class WorkerForegroundService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentTitle("PR Social Worker Active")
-            .setContentText("Background keep-alive running (tap or slide ball to open)")
+            .setContentText("Background keep-alive running (tap to open)")
             .setContentIntent(contentIntent)
             .setOngoing(true)
             .setAutoCancel(false)

@@ -2,7 +2,7 @@
 // @name         Task Cycle Helper (PR.Social + IG v1.9.9-smart)
 // @namespace    local.task.cycle.helper
 // @version      1.9.9-smart
-// @description  Low-latency clicks, taken-streak skip, strict nonce handoff, adaptive telemetry + Idea drawer
+// @description  Movable HUD, Script/PiP inside menu, adaptive telemetry + Idea drawer
 // @match        *://*.pr.social/*
 // @match        *://*.instagram.com/*
 // @grant        GM_setClipboard
@@ -21,6 +21,7 @@
     const HANDOFF_KEY = "task_cycle_ig_handoff_v1";
     const ACTIVE_TASK_KEY = "task_cycle_active_task_v1";
     const IG_HUD_POS_KEY = "task_cycle_ig_hud_pos_v1";
+    const PR_HUD_POS_KEY = "task_cycle_pr_hud_pos_v1";
     const TELE_KEY = "task_cycle_telemetry_v1";
 
     const CFG = {
@@ -137,8 +138,6 @@
     let breakAfterSuccess = Number.isFinite(Number(saved.breakAfterSuccess)) ? Number(saved.breakAfterSuccess) : CFG.breakAfterSuccess;
     let breakMinutes = Number.isFinite(Number(saved.breakMinutes)) ? Number(saved.breakMinutes) : CFG.breakMinutes;
     let logs = Array.isArray(saved.logs) ? saved.logs.slice(-250) : [];
-    let infoMode = false;
-    let lastInfo = null;
     let lastOpenedUrl = "";
     let lastProgressAt = Date.now();
 
@@ -268,7 +267,7 @@
         return false;
     }
 
-    function getScreenFingerprint(panelEl = null) {
+    function getScreenFingerprint() {
         const bodyTxt = ((document.body && (document.body.innerText || document.body.textContent)) || "")
             .replace(/\s+/g, " ").trim().slice(0, 320).toLowerCase();
         return `${location.pathname}::${bodyTxt}`;
@@ -354,6 +353,54 @@
         });
     }
 
+    function attachDrag(handle, target, storageKey) {
+        if (!handle || !target) return;
+        let dragging = false, moved = false, startX = 0, startY = 0, origLeft = 0, origTop = 0;
+
+        handle.addEventListener("pointerdown", (e) => {
+            if (e.target && e.target.closest("button")) return;
+            const rect = target.getBoundingClientRect();
+            dragging = true;
+            moved = false;
+            startX = e.clientX;
+            startY = e.clientY;
+            origLeft = rect.left;
+            origTop = rect.top;
+            target.style.right = "auto";
+            target.style.left = `${origLeft}px`;
+            target.style.top = `${origTop}px`;
+            try { handle.setPointerCapture(e.pointerId); } catch (_) {}
+        });
+
+        handle.addEventListener("pointermove", (e) => {
+            if (!dragging) return;
+            const dx = e.clientX - startX;
+            const dy = e.clientY - startY;
+            if (Math.hypot(dx, dy) > 6) moved = true;
+            if (!moved) return;
+            const maxX = Math.max(8, window.innerWidth - target.offsetWidth - 8);
+            const maxY = Math.max(8, window.innerHeight - target.offsetHeight - 8);
+            const nextX = Math.min(maxX, Math.max(8, origLeft + dx));
+            const nextY = Math.min(maxY, Math.max(8, origTop + dy));
+            target.style.left = `${nextX}px`;
+            target.style.top = `${nextY}px`;
+        });
+
+        const finish = (e) => {
+            if (!dragging) return;
+            dragging = false;
+            try { handle.releasePointerCapture(e.pointerId); } catch (_) {}
+            if (moved) {
+                const rect = target.getBoundingClientRect();
+                if (storageKey) saveJson(storageKey, { left: Math.round(rect.left), top: Math.round(rect.top) });
+                e.preventDefault();
+                e.stopPropagation();
+            }
+        };
+        handle.addEventListener("pointerup", finish, true);
+        handle.addEventListener("pointercancel", finish, true);
+    }
+
     function initIgHud() {
         if (document.getElementById("tch-ig-hud")) return null;
         const box = document.createElement("div");
@@ -379,6 +426,7 @@
             <div id="tch-ig-msg" style="color:#cbd5e1;word-break:break-word;">Scanning...</div>
         `;
         document.documentElement.appendChild(box);
+        attachDrag(box.querySelector("#tch-ig-hdr"), box, IG_HUD_POS_KEY);
         const msgEl = box.querySelector("#tch-ig-msg");
         box.querySelector("#tch-ig-back").addEventListener("click", () => { try { if (history.length > 1) history.back(); } catch (_) {} });
         box.querySelector("#tch-ig-close").addEventListener("click", () => closeIgNow());
@@ -487,25 +535,27 @@
         style.id = "tch-style";
         style.textContent = `
             #tch-root { position: fixed; top: 72px; right: 14px; z-index: 2147483647; font-family: system-ui, -apple-system, sans-serif; font-size: 12px; }
-            #tch-mini { display: flex; align-items: center; gap: 6px; touch-action: none; }
-            .tch-fab { border: 1px solid #334155; border-radius: 999px; color: #f8fafc; padding: 8px 12px; font-weight: 700; font-size: 12px; cursor: grab; box-shadow: 0 8px 22px rgba(0,0,0,0.45); touch-action: none; }
+            #tch-mini { display: flex; align-items: center; gap: 6px; touch-action: none; cursor: grab; }
+            .tch-fab { border: 1px solid #334155; border-radius: 999px; color: #f8fafc; padding: 8px 12px; font-weight: 700; font-size: 12px; cursor: pointer; box-shadow: 0 8px 22px rgba(0,0,0,0.45); touch-action: manipulation; }
             .tch-fab.idle { background: #15803d; border-color: #22c55e; }
             .tch-fab.stop { background: #991b1b; border-color: #ef4444; }
             .tch-fab.gear { background: #1e293b; border-color: #475569; padding: 8px 10px; }
             .tch-live-pill { background: #0f172a; color: #4ade80; border: 1px solid #22c55e; border-radius: 999px; padding: 6px 10px; font-weight: 800; font-size: 11px; white-space: nowrap; }
-            #tch-panel { display: none; margin-top: 8px; width: 310px; background: #12161f; color: #eef2f7; border: 1px solid #2b3548; border-radius: 12px; overflow: hidden; }
+            #tch-panel { display: none; margin-top: 8px; width: 315px; background: #12161f; color: #eef2f7; border: 1px solid #2b3548; border-radius: 12px; overflow: hidden; box-shadow: 0 12px 28px rgba(0,0,0,0.55); }
             #tch-panel.open { display: block; }
-            #tch-hdr { display: flex; align-items: center; justify-content: space-between; padding: 9px 12px; background: #1b2230; border-bottom: 1px solid #2b3548; }
+            #tch-hdr { display: flex; align-items: center; justify-content: space-between; padding: 9px 12px; background: #1b2230; border-bottom: 1px solid #2b3548; cursor: grab; touch-action: none; }
             #tch-counters { display: flex; gap: 5px; }
             .tch-pill { background: #166534; color: #dcfce7; padding: 2px 7px; border-radius: 999px; font-weight: 700; font-size: 11px; }
             .tch-pill.streak { background: #1e3a8a; color: #dbeafe; }
             #tch-body { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
             .tch-row { display: flex; gap: 5px; flex-wrap: wrap; }
-            .tch-btn { flex: 1; border: 1px solid #334155; background: #1e293b; color: #f8fafc; padding: 6px 7px; border-radius: 8px; font-weight: 600; font-size: 11px; cursor: pointer; }
+            .tch-btn { flex: 1; min-width: 60px; border: 1px solid #334155; background: #1e293b; color: #f8fafc; padding: 6px 7px; border-radius: 8px; font-weight: 600; font-size: 11px; cursor: pointer; }
             .tch-btn.primary { background: #15803d; border-color: #22c55e; }
             .tch-btn.stop { background: #991b1b; border-color: #ef4444; }
             .tch-btn.active { background: #1d4ed8; border-color: #60a5fa; }
+            .tch-btn.accent { background: #0f766e; border-color: #2dd4bf; }
             #tch-status { font-size: 11px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+            #tch-script-meta { font-size: 10px; color: #67e8f9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
             .tch-drawer { display: none; border-top: 1px solid #2b3548; background: #0b0e14; padding: 8px 10px; max-height: 230px; overflow: auto; }
             .tch-drawer.open { display: block; }
             .tch-mono { font-family: ui-monospace, Menlo, monospace; font-size: 11px; white-space: pre-wrap; word-break: break-word; }
@@ -514,6 +564,15 @@
 
         const root = document.createElement("div");
         root.id = "tch-root";
+        const savedPos = loadJson(PR_HUD_POS_KEY, null);
+        if (savedPos && Number.isFinite(Number(savedPos.left)) && Number.isFinite(Number(savedPos.top))) {
+            root.style.right = "auto";
+            root.style.left = `${Number(savedPos.left)}px`;
+            root.style.top = `${Number(savedPos.top)}px`;
+        }
+
+        const scriptStatus = (typeof window.TCH_getScriptStatus === "function") ? window.TCH_getScriptStatus() : "Default";
+
         root.innerHTML = `
             <div id="tch-mini">
                 <span id="tch-live" class="tch-live-pill">OK: ${successCount} · S: ${streakCount}/${breakAfterSuccess || "∞"}</span>
@@ -534,6 +593,11 @@
                         <button id="tch-log-btn" class="tch-btn">Log</button>
                         <button id="tch-idea-btn" class="tch-btn">Idea</button>
                     </div>
+                    <div class="tch-row">
+                        <button id="tch-script-btn" class="tch-btn accent">Script</button>
+                        <button id="tch-pip-btn" class="tch-btn">PiP</button>
+                    </div>
+                    <div id="tch-script-meta">Script: ${scriptStatus}</div>
                     <div id="tch-status">Ready</div>
                 </div>
                 <div id="tch-log-drawer" class="tch-drawer">
@@ -558,9 +622,13 @@
         const panel = $("#tch-panel"), liveEl = $("#tch-live");
         const fabRun = $("#tch-fab-run"), fabMenu = $("#tch-fab-menu");
         const toggleBtn = $("#tch-toggle"), logBtn = $("#tch-log-btn"), ideaBtn = $("#tch-idea-btn");
+        const scriptBtn = $("#tch-script-btn"), pipBtn = $("#tch-pip-btn");
         const statusEl = $("#tch-status"), countEl = $("#tch-count"), streakEl = $("#tch-streak");
         const logDrawer = $("#tch-log-drawer"), logList = $("#tch-log-list");
         const ideaDrawer = $("#tch-idea-drawer"), ideaList = $("#tch-idea-list");
+
+        attachDrag($("#tch-mini"), root, PR_HUD_POS_KEY);
+        attachDrag($("#tch-hdr"), root, PR_HUD_POS_KEY);
 
         function buildIdeasReport() {
             const ideas = [];
@@ -659,6 +727,16 @@
         fabMenu.addEventListener("click", () => { menuOpen = !menuOpen; panel.classList.toggle("open", menuOpen); });
         toggleBtn.addEventListener("click", () => toggleRun());
 
+        scriptBtn.addEventListener("click", () => {
+            if (typeof window.TCH_openScriptMenu === "function") window.TCH_openScriptMenu();
+            else addLog("Script bridge unavailable");
+        });
+
+        pipBtn.addEventListener("click", () => {
+            if (typeof window.TCH_enterPip === "function") window.TCH_enterPip();
+            else addLog("PiP bridge unavailable");
+        });
+
         logBtn.addEventListener("click", () => {
             ideaDrawer.classList.remove("open");
             ideaBtn.classList.remove("active");
@@ -707,7 +785,7 @@
         async function waitForScreenChange(beforeFp, timeoutMs = CFG.verifyTimeoutMs) {
             const t0 = Date.now();
             while (running && Date.now() - t0 < timeoutMs) {
-                if (getScreenFingerprint(root) !== beforeFp) return true;
+                if (getScreenFingerprint() !== beforeFp) return true;
                 await sleep(180);
             }
             return false;
@@ -718,7 +796,7 @@
             while (running && Date.now() - t0 < timeoutMs) {
                 const el = customFinder ? customFinder() : findTextEl(label, false, root);
                 if (el && !isDisabled(el)) {
-                    const beforeFp = getScreenFingerprint(root);
+                    const beforeFp = getScreenFingerprint();
                     if (!clickElementAtCenter(el)) { await sleep(200); continue; }
                     if (!requireChange) { markProgress(); if (gapMs > 0) await sleep(gapMs); return true; }
                     const changed = await waitForScreenChange(beforeFp, timeoutMs);

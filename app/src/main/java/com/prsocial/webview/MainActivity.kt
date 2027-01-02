@@ -1,11 +1,16 @@
-package com.prsocialv3.webview
+package com.prsocialv4.webview
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.PictureInPictureParams
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.util.Rational
 import android.view.Gravity
 import android.view.View
@@ -20,6 +25,8 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 
 class MainActivity : AppCompatActivity() {
 
@@ -48,7 +55,7 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun setValue(key: String, value: String) {
             val editor = prefs.edit().putString(key, value)
-            if (key.contains("handoff") || key.contains("active_task")) {
+            if (key.contains("handoff") || key.contains("active_task") || key.contains("state")) {
                 editor.commit()
             } else {
                 editor.apply()
@@ -191,6 +198,33 @@ class MainActivity : AppCompatActivity() {
         CookieManager.getInstance().flush()
     }
 
+    private fun ensureRuntimePermissions() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                    201
+                )
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "Floating ball-er jonno Display over other apps allow kor", Toast.LENGTH_LONG).show()
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            try {
+                startActivity(intent)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private fun enterPipMode() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val params = PictureInPictureParams.Builder()
@@ -212,6 +246,7 @@ class MainActivity : AppCompatActivity() {
             prWebView.onResume()
             prWebView.resumeTimers()
             igWebView?.onResume()
+            igWebView?.resumeTimers()
         }
     }
 
@@ -252,6 +287,29 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { enterPipMode() }
         }
         container.addView(pipBtn)
+
+        ensureRuntimePermissions()
+        WorkerForegroundService.start(this)
+        FloatingBallService.startIfPermitted(this)
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        prWebView.onResume()
+        prWebView.resumeTimers()
+        igWebView?.onResume()
+        igWebView?.resumeTimers()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        prWebView.onResume()
+        prWebView.resumeTimers()
+        igWebView?.onResume()
+        igWebView?.resumeTimers()
+        WorkerForegroundService.start(this)
+        FloatingBallService.startIfPermitted(this)
     }
 
     override fun onPause() {
@@ -262,6 +320,13 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         CookieManager.getInstance().flush()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            CookieManager.getInstance().flush()
+        }
     }
 
     override fun onDestroy() {
